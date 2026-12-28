@@ -31,6 +31,7 @@ Pasta: `/mnt/4c52f57f-448b-480d-b4c8-cce849ffec20/img projeto/plugin/`
 - Tarball do Dolphin (`dolphin-26.08.3.tar.xz`) — baixado pelo `install.sh`
 - Diretórios `build/` e `build-dolphin/`
 - Chave privada SSH (`~/.ssh/id_ed25519`) — nunca sai da máquina
+- Token GitHub — **não usar**. Tokens não são colocados em arquivos, commits, remotes ou variáveis de ambiente.
 
 ## Pré-requisito: autenticação no GitHub
 
