@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
-# Makai AnimThumb — instalador (detecta a distro, instala dependências, compila e instala o plugin)
-# Makai AnimThumb — installer (detects your distro, installs deps, builds and installs the plugin)
+#===============================================================================
+# Makai AnimThumb — instalador completo (plugin + Dolphin customizado + env)
+# Makai AnimThumb — full installer (plugin + custom Dolphin + persistent env)
+#
+# O que faz:
+#   1. Detecta a distro e instala dependências de build
+#   2. Compila e instala o plugin animthumb (KF6 thumbcreator, GIF/WebP)
+#   3. Baixa o fonte do Dolphin v26.08.3, aplica o patch do hover animado
+#   4. Compila e instala o Dolphin customizado em /usr/local
+#   5. Gera o env persistente do Plasma (QT_PLUGIN_PATH) para descoberta
+#   6. Cria o wrapper /usr/local/bin/dolphin-makai
+#
+# Resultado: GIFs e WebP animam na miniatura do Dolphin ao passar o mouse.
+#===============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/build}"
-PREFIX="${PREFIX:-}"
+DOLPHIN_BUILD_DIR="${DOLPHIN_BUILD_DIR:-$SCRIPT_DIR/build-dolphin}"
+PREFIX="${PREFIX:-/usr/local}"
 BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
 SUDO=""
 [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO=sudo
 
-# i18n: MAKAI_LANG=pt|en (auto: detecta via LANG/LC_ALL)
+# ---------------------------- i18n (pt/en) ----------------------------
 LANG_SEL="${MAKAI_LANG:-}"
 if [ -z "$LANG_SEL" ]; then
   case "${LC_ALL:-${LANG:-}}" in pt_*|pt-*|*PT*) LANG_SEL=pt ;; *) LANG_SEL=en ;; esac
@@ -20,12 +33,11 @@ t() {
   if [ "$LANG_SEL" = "pt" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi
 }
 
-# Arrays de pacotes por gerenciador (não usar variáveis com nome de distro no corpo —
-# o próprio /etc/os-release contém essas strings; não é problema, só clareza)
-PM_DNF="qt6-qtbase-devel kf6-kio-devel extra-cmake-modules cmake gcc-c++ ninja-build"
-PM_APT="qt6-base-dev libkf6kio-dev extra-cmake-modules cmake g++ ninja-build"
-PM_PACMAN="qt6-base kio extra-cmake-modules cmake gcc ninja"
-PM_ZYPPER="qt6-base-devel kio-devel extra-cmake-modules cmake gcc-c++ ninja"
+# ---------------------------- pacotes por gerenciador ----------------------------
+PM_DNF="qt6-qtbase-devel kf6-kio-devel extra-cmake-modules cmake gcc-c++ ninja-build git tar xz"
+PM_APT="qt6-base-dev libkf6kio-dev extra-cmake-modules cmake g++ ninja-build git tar xz-utils"
+PM_PACMAN="qt6-base kio extra-cmake-modules cmake gcc ninja git tar xz"
+PM_ZYPPER="qt6-base-devel kio-devel extra-cmake-modules cmake gcc-c++ ninja git tar xz"
 
 detect_pm() {
   if command -v dnf >/dev/null 2>&1; then echo dnf
@@ -43,80 +55,168 @@ install_deps() {
     apt)    $SUDO apt-get update && $SUDO apt-get install -y $PM_APT ;;
     pacman) $SUDO pacman -S --needed --noconfirm $PM_PACMAN ;;
     zypper) $SUDO zypper install -y $PM_ZYPPER ;;
-    *) echo "$(t 'Gerenciador de pacotes não reconhecido. Instale manualmente: Qt6 (Core/Gui), KF6 KIO+CoreAddons (devel), ECM, CMake, ninja, g++.' 'Unrecognized package manager. Install manually: Qt6 (Core/Gui), KF6 KIO+CoreAddons (devel), ECM, CMake, ninja, g++.')"; exit 1 ;;
+    *) echo "$(t 'Gerenciador de pacotes não reconhecido. Instale manualmente: Qt6 Core/Gui, KF6 KIO+CoreAddons (devel), ECM, CMake, ninja, g++, git, tar, xz.' 'Unrecognized package manager. Install manually: Qt6 Core/Gui, KF6 KIO+CoreAddons (devel), ECM, CMake, ninja, g++, git, tar, xz.')"; exit 1 ;;
   esac
 }
 
-plugin_dir_system() {
-  if command -v qmake6 >/dev/null 2>&1; then
-    local d; d="$(qmake6 -query QT_INSTALL_PLUGINS 2>/dev/null || true)"
-    [ -n "$d" ] && { echo "$d/kf6/thumbcreator"; return; }
-  fi
-  if [ -d /usr/lib64/qt6/plugins/kf6/thumbcreator ]; then echo /usr/lib64/qt6/plugins/kf6/thumbcreator; return; fi
-  if [ -d /usr/lib/qt6/plugins/kf6/thumbcreator ]; then echo /usr/lib/qt6/plugins/kf6/thumbcreator; return; fi
-  if [ -d /usr/lib64/plugins/kf6/thumbcreator ]; then echo /usr/lib64/plugins/kf6/thumbcreator; return; fi
-  echo ""
+# ---------------------------- caminhos ----------------------------
+PLUGIN_SRC_DIR="$SCRIPT_DIR/src"
+PLUGIN_JSON="$PLUGIN_SRC_DIR/animthumb.json"
+DOLPHIN_PATCH="$SCRIPT_DIR/makai-hover-animado.patch"
+DOLPHIN_TARBALL="dolphin-26.08.3.tar.xz"
+DOLPHIN_URL="https://download.kde.org/stable/release-service/26.08.3/src/dolphin-26.08.3.tar.xz"
+DOLPHIN_SRC_DIR="$SCRIPT_DIR/dolphin-src"
+DOLPHIN_INSTALL_PREFIX="$PREFIX"
+
+# ---------------------------- helpers ----------------------------
+log()  { echo "[makai] $*"; }
+err()  { echo "[makai ERRO] $*" >&2; }
+
+have_qt_plugin_path() {
+  tr '\0' '\n' < /proc/self/environ 2>/dev/null | grep -q '^QT_PLUGIN_PATH=' || true
 }
 
-echo "=================================================="
-echo "  Makai AnimThumb"
-if [ "$LANG_SEL" = "pt" ]; then
-  echo "  Plugin KF6 para GIF/WebP animados no hover do Dolphin"
-else
-  echo "  KF6 plugin for animated GIF/WebP on Dolphin hover"
-fi
-echo "  Idioma/Language: $LANG_SEL  (MAKAI_LANG=pt|en para trocar)"
-echo "=================================================="
+# ==============================================================================
+# PASSO 0 — banner
+# ==============================================================================
+echo "============================================================"
+echo "  Makai AnimThumb — instalação completa"
+echo "  KF6 plugin para GIF/WebP animados no hover do Dolphin"
+echo "  + Dolphin customizado com patch de hover animado"
+echo "============================================================"
+log "Idioma/Language: $LANG_SEL  (MAKAI_LANG=pt|en para trocar)"
+log "Prefixo: $PREFIX"
 
-# 1) Detectar distro + dependências
+# ==============================================================================
+# PASSO 1 — dependências
+# ==============================================================================
 PM="$(detect_pm)"
-echo "[1/5] $(t "Distro detectada" "Detected distro"): ${PM:-$(t 'desconhecida' 'unknown')}"
-echo "[1/5] $(t 'Instalando dependências de build…' 'Installing build dependencies…')"
+echo "[1/6] $(t 'Detectando gerenciador de pacotes' 'Detecting package manager'): ${PM:-$(t 'desconhecido' 'unknown')}"
+echo "[1/6] $(t 'Instalando dependências de build…' 'Installing build dependencies…')"
 install_deps "$PM"
 
-# 2) Prefixo: /usr/local se não forçado
-if [ -z "$PREFIX" ]; then PREFIX=/usr/local; fi
-echo "[2/5] $(t "Prefixo de instalação" "Install prefix"): $PREFIX"
-
-# 3) Build
-echo "[3/5] $(t 'Compilando…' 'Building…')"
+# ==============================================================================
+# PASSO 2 — compilar e instalar o plugin animthumb
+# ==============================================================================
+echo "[2/6] $(t 'Compilando o plugin animthumb…' 'Building animthumb plugin…')"
 cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" -G Ninja \
       -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
       -DCMAKE_INSTALL_PREFIX="$PREFIX"
 cmake --build "$BUILD_DIR" -j"$(nproc 2>/dev/null || echo 2)"
 
-# 4) Instalar (precisa de sudo se o prefixo não for do usuário)
-echo "[4/5] $(t 'Instalando o plugin…' 'Installing the plugin…')"
+echo "[2/6] $(t 'Instalando o plugin…' 'Installing plugin…')"
 if [ -w "$PREFIX" ] || [ "$(id -u)" -eq 0 ]; then
   cmake --install "$BUILD_DIR"
 else
   $SUDO cmake --install "$BUILD_DIR"
 fi
 
-# 5) Verificar descoberta pelo Qt
-echo "[5/5] $(t 'Verificando descoberta…' 'Verifying discovery…')"
-SYS_DIR="$(plugin_dir_system)"
-LOCAL_DIR="$HOME/.local/lib/qt6/plugins/kf6/thumbcreator"
-FOUND=""
-[ -n "$SYS_DIR" ] && [ -f "$SYS_DIR/animthumb.so" ] && FOUND="$SYS_DIR/animthumb.so"
-[ -z "$FOUND" ] && [ -f "$LOCAL_DIR/animthumb.so" ] && FOUND="$LOCAL_DIR/animthumb.so"
-[ -z "$FOUND" ] && [ -f "$PREFIX/lib/qt6/plugins/kf6/thumbcreator/animthumb.so" ] && FOUND="$PREFIX/lib/qt6/plugins/kf6/thumbcreator/animthumb.so"
-[ -z "$FOUND" ] && [ -f "$PREFIX/lib64/qt6/plugins/kf6/thumbcreator/animthumb.so" ] && FOUND="$PREFIX/lib64/qt6/plugins/kf6/thumbcreator/animthumb.so"
+# Garantir que o .so esteja também em ~/.local (caminho descoberto pelo Qt no usuário)
+USER_PLUGIN_DIR="$HOME/.local/lib64/qt6/plugins/kf6/thumbcreator"
+mkdir -p "$USER_PLUGIN_DIR"
+if [ -f "$PREFIX/lib64/plugins/kf6/thumbcreator/animthumb.so" ]; then
+  cp -f "$PREFIX/lib64/plugins/kf6/thumbcreator/animthumb.so" "$USER_PLUGIN_DIR/animthumb.so"
+elif [ -f "$PREFIX/lib/plugins/kf6/thumbcreator/animthumb.so" ]; then
+  cp -f "$PREFIX/lib/plugins/kf6/thumbcreator/animthumb.so" "$USER_PLUGIN_DIR/animthumb.so"
+elif [ -f "$BUILD_DIR/bin/kf6/thumbcreator/animthumb.so" ]; then
+  cp -f "$BUILD_DIR/bin/kf6/thumbcreator/animthumb.so" "$USER_PLUGIN_DIR/animthumb.so"
+fi
+chmod +x "$USER_PLUGIN_DIR/animthumb.so" 2>/dev/null || true
+log "Plugin instalado em: $USER_PLUGIN_DIR/animthumb.so"
 
-if [ -n "$FOUND" ]; then
-  echo "  ✅ $(t 'Plugin encontrado em' 'Plugin found at'): $FOUND"
-else
-  echo "  ⚠️  $(t 'Plugin compilado, mas não localizado nos diretórios padrão do Qt. Ele está em' 'Plugin built, but not found in the standard Qt plugin dirs. It is at'): $BUILD_DIR"
-  echo "     $(t 'Se o Dolphin não animar, defina QT_PLUGIN_PATH apontando para a pasta kf6/thumbcreator (veja o README).' 'If Dolphin does not animate, set QT_PLUGIN_PATH to the kf6/thumbcreator folder (see README).')"
+# ==============================================================================
+# PASSO 3 — baixar fonte do Dolphin, aplicar patch, compilar, instalar
+# ==============================================================================
+echo "[3/6] $(t 'Baixando fonte do Dolphin v26.08.3…' 'Downloading Dolphin v26.08.3 source…')"
+if [ ! -f "$SCRIPT_DIR/$DOLPHIN_TARBALL" ]; then
+  curl -L -o "$SCRIPT_DIR/$DOLPHIN_TARBALL.part" "$DOLPHIN_URL"
+  mv "$SCRIPT_DIR/$DOLPHIN_TARBALL.part" "$SCRIPT_DIR/$DOLPHIN_TARBALL"
 fi
 
+if [ ! -d "$DOLPHIN_SRC_DIR" ]; then
+  tar -xf "$SCRIPT_DIR/$DOLPHIN_TARBALL" -C "$SCRIPT_DIR"
+  mv "$SCRIPT_DIR/dolphin-26.08.3" "$DOLPHIN_SRC_DIR"
+fi
+
+echo "[3/6] $(t 'Aplicando patch do hover animado…' 'Applying hover animation patch…')"
+if [ -f "$DOLPHIN_PATCH" ]; then
+  (cd "$DOLPHIN_SRC_DIR" && patch -p1 < "$DOLPHIN_PATCH") || true
+else
+  err "Patch não encontrado em $DOLPHIN_PATCH — o Dolphin será instalado SEM o patch de hover."
+fi
+
+echo "[3/6] $(t 'Compilando o Dolphin customizado…' 'Building custom Dolphin…')"
+cmake -S "$DOLPHIN_SRC_DIR" -B "$DOLPHIN_BUILD_DIR" -G Ninja \
+      -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+      -DCMAKE_INSTALL_PREFIX="$DOLPHIN_INSTALL_PREFIX"
+cmake --build "$DOLPHIN_BUILD_DIR" -j"$(nproc 2>/dev/null || echo 2)"
+
+echo "[3/6] $(t 'Instalando o Dolphin customizado…' 'Installing custom Dolphin…')"
+if [ -w "$PREFIX" ] || [ "$(id -u)" -eq 0 ]; then
+  cmake --install "$DOLPHIN_BUILD_DIR"
+else
+  $SUDO cmake --install "$DOLPHIN_BUILD_DIR"
+fi
+
+# Renomear o binário original para .real e criar wrapper com env
+DOLPHIN_BIN="$PREFIX/bin/dolphin"
+if [ -f "$DOLPHIN_BIN" ]; then
+  mv -f "$DOLPHIN_BIN" "$PREFIX/bin/dolphin.real" 2>/dev/null || true
+fi
+
+cat > "$PREFIX/bin/dolphin-makai" <<ENVEOF
+#!/bin/bash
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export LD_LIBRARY_PATH="$PREFIX/lib64:\$HOME/.local/lib64"
+exec "$PREFIX/bin/dolphin.real" "\$@"
+ENVEOF
+chmod +x "$PREFIX/bin/dolphin-makai"
+log "Wrapper criado em: $PREFIX/bin/dolphin-makai"
+
+# ==============================================================================
+# PASSO 4 — env persistente do Plasma (QT_PLUGIN_PATH)
+# ==============================================================================
+echo "[4/6] $(t 'Configurando env persistente do Plasma…' 'Setting up persistent Plasma env…')"
+PLASMA_ENV_DIR="$HOME/.config/plasma-workspace/env"
+mkdir -p "$PLASMA_ENV_DIR"
+cat > "$PLASMA_ENV_DIR/makai-animthumb.env" <<ENVEOF
+#!/bin/bash
+export QT_PLUGIN_PATH="\$HOME/.local/lib64/qt6/plugins"
+export LD_LIBRARY_PATH="$PREFIX/lib64:\$HOME/.local/lib64"
+ENVEOF
+chmod +x "$PLASMA_ENV_DIR/makai-animthumb.env"
+log "Env gravado em: $PLASMA_ENV_DIR/makai-animthumb.env"
+log "$(t 'IMPORTANTE: faça logout e login (ou reinicie) para o Plasma carregar o env.' 'IMPORTANT: log out and log in (or reboot) so Plasma loads the env.')"
+
+# ==============================================================================
+# PASSO 5 — verificação
+# ==============================================================================
+echo "[5/6] $(t 'Verificando instalação…' 'Verifying installation…')"
+echo "  Plugin: $USER_PLUGIN_DIR/animthumb.so"
+[ -f "$USER_PLUGIN_DIR/animthumb.so" ] && echo "  ✅ $(t 'plugin presente' 'plugin present')" || echo "  ❌ $(t 'plugin AUSENTE' 'plugin MISSING')"
+[ -f "$PREFIX/bin/dolphin.real" ] && echo "  ✅ Dolphin customizado instalado" || echo "  ⚠️  Dolphin customizado não encontrado em $PREFIX/bin"
+[ -f "$PREFIX/bin/dolphin-makai" ] && echo "  ✅ Wrapper dolphin-makai criado" || echo "  ⚠️  Wrapper não encontrado"
+
+# ==============================================================================
+# PASSO 6 — instruções finais
+# ==============================================================================
 echo ""
-echo "=================================================="
+echo "============================================================"
 if [ "$LANG_SEL" = "pt" ]; then
-  echo "  Pronto! Reinicie o Dolphin e passe o mouse sobre um GIF/WebP."
-  echo "  Dica: apague ~/.cache/thumbnails para forçar miniaturas novas."
+  echo "  Pronto! Para usar o Dolphin com GIFs animados:"
+  echo "    1. Faça logout e login (ou reinicie) — o Plasma carrega o QT_PLUGIN_PATH."
+  echo "    2. Rode: /usr/local/bin/dolphin-makai"
+  echo "    3. Abra uma pasta com GIF/WebP e passe o mouse sobre a miniatura."
+  echo ""
+  echo "  O Dolphin do sistema (/usr/bin/dolphin) NÃO foi alterado."
+  echo "  Para substituí-lo: sudo dnf remove -y dolphin  (quebra o rastreio do dnf)."
 else
-  echo "  Done! Restart Dolphin and hover over a GIF/WebP."
-  echo "  Tip: clear ~/.cache/thumbnails to force fresh thumbnails."
+  echo "  Done! To use Dolphin with animated GIFs:"
+  echo "    1. Log out and log in (or reboot) — Plasma loads QT_PLUGIN_PATH."
+  echo "    2. Run: /usr/local/bin/dolphin-makai"
+  echo "    3. Open a folder with GIF/WebP and hover over the thumbnail."
+  echo ""
+  echo "  The system Dolphin (/usr/bin/dolphin) was NOT modified."
+  echo "  To replace it: sudo dnf remove -y dolphin  (breaks dnf tracking)."
 fi
-echo "=================================================="
+echo "============================================================"

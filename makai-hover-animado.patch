@@ -1,0 +1,293 @@
+diff --git a/src/kitemviews/kfileitemlistwidget.cpp b/src/kitemviews/kfileitemlistwidget.cpp
+index ccb1819..d42b909 100644
+--- a/src/kitemviews/kfileitemlistwidget.cpp
++++ b/src/kitemviews/kfileitemlistwidget.cpp
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include "kfileitemlistwidget.h"
++#include "dolphindebug.h"
++#include <QLoggingCategory>
+ #include "kfileitemlistview.h"
+ #include "kfileitemmodel.h"
+ #include "kitemlistview.h"
+@@ -215,17 +217,67 @@ void KFileItemListWidget::hoverSequenceIndexChanged(int sequenceIndex)
+ {
+     KFileItemListView *view = listView();
+ 
+-    if (!view || !data().value("supportsSequencing").toBool()) {
++    if (!view) {
++        return;
++    }
++    // Makai: nao bloquear o hover quando o preview seq0 veio do cache.
++    // Nesse caminho o PreviewJob nao preenche thumbnailWorkerMetaData
++    // (handlesSequences permanece false), mas o worker pode gerar os
++    // frames seq>0 sob demanda via loadNextHoverSequencePreview().
++    // Quem decide e o job de sequencia: se ele nao suportar, wrap=1 e
++    // o paint volta ao iconPixmap estatico.
++    const bool supportsSequencing = data().value("supportsSequencing").toBool()
++        || data().value("url").toUrl().isValid();
++    if (!supportsSequencing) {
+         return;
+     }
+ 
+     const QUrl itemUrl = data().value("url").toUrl();
+ 
++    // Makai hold (FPS): o timer da base ja incrementou o indice antes
++    // desta chamada. Se o frame ainda nao foi carregado, nao perdemos
++    // o tick: mantemos o indice anterior ate o produtor entregar.
++    // (O incremento e desfeito aqui; o proximo timeout tenta de novo.)
++    const QVector<QPixmap> loaded = data().value("hoverSequencePixmaps").value<QVector<QPixmap>>();
++    const float wapHold = data().value("hoverSequenceWraparoundPoint").toFloat();
++    const int wapInt = wapHold >= 1.0f ? static_cast<int>(wapHold) : 0;
++    const int nextIdx = wapInt > 0 ? (sequenceIndex % wapInt) : sequenceIndex;
++    if (wapInt > 0 && nextIdx > 0 && nextIdx >= static_cast<int>(loaded.size())) {
++        qCDebug(DolphinDebug) << "MAKAI-FPS hold idx=" << sequenceIndex << "loaded=" << loaded.size() << "wap=" << wapInt;
++        setHoverSequenceIndexForFrameHold(sequenceIndex - 1);
++        return;
++    }
++
+     view->setHoverSequenceState(itemUrl, sequenceIndex);
+ 
+     // Force-update the displayed icon
+     invalidateIconCache();
+     update();
++    qCDebug(DolphinDebug) << "MAKAI-FPS tick idx=" << sequenceIndex << "intervalMs=" << hoverSequenceIntervalMs() << "loaded=" << loaded.size();
++}
++
++int KFileItemListWidget::hoverSequenceIntervalMs() const
++{
++    const KConfigGroup globalConfig(KSharedConfig::openConfig(), QStringLiteral("PreviewSettings"));
++    const int ceiling = globalConfig.readEntry("HoverSequenceInterval", 700);
++    const int floorMs = globalConfig.readEntry("HoverSequenceMinInterval", 33);
++    const QVector<int> delays = data().value("hoverSequenceDelays").value<QVector<int>>();
++    if (delays.isEmpty()) {
++        return ceiling;
++    }
++    const float wapF = data().value("hoverSequenceWraparoundPoint").toFloat();
++    const int wap = wapF >= 1.0f ? static_cast<int>(wapF) : delays.size();
++    const int idx = wap > 0 ? (hoverSequenceIndex() % wap) : 0;
++    const int d = (idx >= 0 && idx < delays.size()) ? delays.at(idx) : 0;
++    if (d < 0) {
++        return ceiling;
++    }
++    // Delay 0 e comum em GIF otimizado: trata como "piso" (rapido),
++    // nao como teto de 700ms que fingia lentidao.
++    if (d == 0) {
++        return floorMs;
++    }
++    return qBound(floorMs, d, ceiling);
+ }
+ 
+ void KFileItemListWidget::hoverSequenceEnded()
+diff --git a/src/kitemviews/kfileitemlistwidget.h b/src/kitemviews/kfileitemlistwidget.h
+index e2db431..e912bb6 100644
+--- a/src/kitemviews/kfileitemlistwidget.h
++++ b/src/kitemviews/kfileitemlistwidget.h
+@@ -59,6 +59,7 @@ protected:
+     virtual void hoverSequenceStarted() override;
+     virtual void hoverSequenceIndexChanged(int sequenceIndex) override;
+     virtual void hoverSequenceEnded() override;
++    int hoverSequenceIntervalMs() const override;
+ 
+     bool isRoleRightAligned(const QByteArray &role) const override;
+     bool isHidden() const override;
+diff --git a/src/kitemviews/kfileitemmodelrolesupdater.cpp b/src/kitemviews/kfileitemmodelrolesupdater.cpp
+index 6f86e1b..6cc9a8b 100644
+--- a/src/kitemviews/kfileitemmodelrolesupdater.cpp
++++ b/src/kitemviews/kfileitemmodelrolesupdater.cpp
+@@ -32,6 +32,9 @@
+ 
+ #include <QApplication>
+ #include <QElapsedTimer>
++#include <QFile>
++#include <QImage>
++#include <QImageReader>
+ #include <QFileInfo>
+ #include <QPainter>
+ #include <QPluginLoader>
+@@ -357,6 +360,84 @@ void KFileItemModelRolesUpdater::setHoverSequenceState(const QUrl &itemUrl, int
+ 
+     m_hoverSequenceNumSuccessiveFailures = 0;
+ 
++    // Makai: delays por frame parseados Dolphin-side (sem decodificar
++    // pixels), publicados no modelo como hoverSequenceDelays (QVector<int> ms).
++    // O consumidor e KFileItemListWidget::hoverSequenceIntervalMs.
++    if (!itemUrl.isEmpty() && item.isLocalFile()) {
++        const int idxNow = m_model->index(item);
++        if (idxNow >= 0) {
++            QHash<QByteArray, QVariant> data = m_model->data(idxNow);
++            if (!data.contains("hoverSequenceDelays")) {
++                QVector<int> delays;
++                {
++                    // Makai FPS: parse de delays SO dos headers (GIF GCE /
++                    // WebP ANMF), sem decodificar pixels na GUI thread.
++                    // Validado contra read()+nextImageDelay() (pesado: 161x30ms).
++                    // Fallback: se o parse falhar, delays fica vazio e o
++                    // timer usa o teto (HoverSequenceInterval).
++                    QFile f(itemUrl.toLocalFile());
++                    // Makai seguranca: nunca sugar arquivo gigante na GUI.
++                    // Espelha o teto do thumbcreator (64 MiB); acima disso
++                    // nao publicamos delays e o timer usa o teto normal.
++                    if (f.open(QIODevice::ReadOnly) && f.size() <= 64 * 1024 * 1024) {
++                        const QByteArray d = f.readAll();
++                        if (d.size() >= 13 && (d.startsWith("GIF87a") || d.startsWith("GIF89a"))) {
++                            const auto u8 = [&d](qsizetype i) { return static_cast<unsigned char>(d.at(i)); };
++                            const int packed = u8(10);
++                            qsizetype pos = 13 + ((packed & 0x80) ? 3 * (1 << ((packed & 0x07) + 1)) : 0);
++                            while (pos < d.size()) {
++                                const unsigned char b = u8(pos);
++                                if (b == 0x21) { // extensao
++                                    const unsigned char label = pos + 1 < d.size() ? u8(pos + 1) : 0;
++                                    if (label == 0xF9 && pos + 8 <= d.size() && u8(pos + 2) == 4) {
++                                        const int delayCs = u8(pos + 4) | (u8(pos + 5) << 8);
++                                        delays << delayCs * 10;
++                                    }
++                                    pos += 2;
++                                    while (pos < d.size() && u8(pos) != 0) pos += 1 + u8(pos);
++                                    ++pos;
++                                } else if (b == 0x2C) { // image descriptor
++                                    if (pos + 10 > d.size()) break;
++                                    const unsigned char ipacked = u8(pos + 9);
++                                    if (ipacked & 0x80) pos += 3 * (1 << ((ipacked & 0x07) + 1));
++                                    pos += 10 + 1; // + LZW minimum code size
++                                    while (pos < d.size() && u8(pos) != 0) pos += 1 + u8(pos);
++                                    ++pos;
++                                } else {
++                                    break;
++                                }
++                                if (delays.size() > 600) { delays.clear(); break; }
++                            }
++                            if (delays.size() <= 1) delays.clear();
++                        } else if (d.size() >= 12 && d.startsWith("RIFF") && d.mid(8, 4) == "WEBP") {
++                            qsizetype pos = 12;
++                            while (pos + 8 <= d.size()) {
++                                const QByteArray tag = d.mid(pos, 4);
++                                const uint sz = static_cast<unsigned char>(d.at(pos + 4))
++                                    | (static_cast<unsigned char>(d.at(pos + 5)) << 8)
++                                    | (static_cast<unsigned char>(d.at(pos + 6)) << 16)
++                                    | (static_cast<unsigned char>(d.at(pos + 7)) << 24);
++                                if (tag == "ANMF" && sz >= 16 && pos + 8 + 16 <= d.size()) {
++                                    const int dur = static_cast<unsigned char>(d.at(pos + 8 + 12))
++                                        | (static_cast<unsigned char>(d.at(pos + 8 + 13)) << 8)
++                                        | (static_cast<unsigned char>(d.at(pos + 8 + 14)) << 16);
++                                    delays << dur;
++                                }
++                                pos += 8 + static_cast<qsizetype>(sz) + (sz & 1);
++                                if (delays.size() > 600) { delays.clear(); break; }
++                            }
++                            if (delays.size() <= 1) delays.clear();
++                        }
++                    }
++                }
++                if (!delays.isEmpty()) {
++                    data.insert("hoverSequenceDelays", QVariant::fromValue(delays));
++                    setModelData(idxNow, data);
++                }
++            }
++        }
++    }
++
+     loadNextHoverSequencePreview();
+ }
+ 
+@@ -574,6 +655,8 @@ void KFileItemModelRolesUpdater::slotGotPreview(const KFileItem &item, const QPi
+     QHash<QByteArray, QVariant> data = rolesData(item, index);
+     data.insert("iconPixmap", transformPreviewPixmap(pixmap));
+     data.insert("supportsSequencing", m_previewJob->handlesSequences());
++    qCDebug(DolphinDebug) << "MAKAI-TEST slotGotPreview handles=" << m_previewJob->handlesSequences()
++                          << "wrap=" << m_previewJob->sequenceIndexWraparoundPoint() << "url=" << item.url();
+ 
+     setModelData(index, data);
+     Q_EMIT previewJobFinished(); // For unit testing
+@@ -662,6 +745,8 @@ void KFileItemModelRolesUpdater::slotHoverSequenceGotPreview(const KFileItem &it
+         }
+     }
+ 
++    qCDebug(DolphinDebug) << "MAKAI-TEST hoverFrame idx=" << loadedIndex << "wap=" << wap
++                          << "handles=" << m_hoverSequencePreviewJob->handlesSequences() << "url=" << item.url();
+     m_hoverSequenceNumSuccessiveFailures = 0;
+ }
+ 
+@@ -1053,7 +1138,9 @@ void KFileItemModelRolesUpdater::loadNextHoverSequencePreview()
+     }
+ 
+     // We generate the next few sequence indices in advance (buffering)
+-    const int maxSeqIdx = m_hoverSequenceIndex + 5;
++    // Makai FPS: buffer maior absorve picos do PreviewJob sem segurar
++    // o tick. Custo: ate ~20 pixmaps do unico item em hover (iconSize).
++    const int maxSeqIdx = m_hoverSequenceIndex + 20;
+ 
+     QHash<QByteArray, QVariant> data = m_model->data(index);
+ 
+diff --git a/src/kitemviews/kitemlistwidget.cpp b/src/kitemviews/kitemlistwidget.cpp
+index e792844..af07c1f 100644
+--- a/src/kitemviews/kitemlistwidget.cpp
++++ b/src/kitemviews/kitemlistwidget.cpp
+@@ -278,10 +278,7 @@ void KItemListWidget::setHovered(bool hovered)
+ 
+         hoverSequenceStarted();
+ 
+-        const KConfigGroup globalConfig(KSharedConfig::openConfig(), QStringLiteral("PreviewSettings"));
+-        const int interval = globalConfig.readEntry("HoverSequenceInterval", 700);
+-
+-        m_hoverSequenceTimer.start(interval);
++        m_hoverSequenceTimer.start(hoverSequenceIntervalMs());
+     } else {
+         setHoverOpacity(0.0);
+ 
+@@ -564,6 +561,11 @@ qreal KItemListWidget::hoverOpacity() const
+     return m_hoverOpacity;
+ }
+ 
++void KItemListWidget::setHoverSequenceIndexForFrameHold(int idx)
++{
++    m_hoverSequenceIndex = qMax(0, idx);
++}
++
+ int KItemListWidget::hoverSequenceIndex() const
+ {
+     return m_hoverSequenceIndex;
+@@ -573,6 +575,15 @@ void KItemListWidget::slotHoverSequenceTimerTimeout()
+ {
+     m_hoverSequenceIndex++;
+     hoverSequenceIndexChanged(m_hoverSequenceIndex);
++    if (m_hovered) {
++        m_hoverSequenceTimer.start(hoverSequenceIntervalMs());
++    }
++}
++
++int KItemListWidget::hoverSequenceIntervalMs() const
++{
++    const KConfigGroup globalConfig(KSharedConfig::openConfig(), QStringLiteral("PreviewSettings"));
++    return globalConfig.readEntry("HoverSequenceInterval", 700);
+ }
+ 
+ void KItemListWidget::initializeSelectionToggle()
+diff --git a/src/kitemviews/kitemlistwidget.h b/src/kitemviews/kitemlistwidget.h
+index 100c134..da459f8 100644
+--- a/src/kitemviews/kitemlistwidget.h
++++ b/src/kitemviews/kitemlistwidget.h
+@@ -239,6 +239,11 @@ protected:
+      */
+     virtual void hoverSequenceEnded();
+ 
++    // Makai: intervalo ate o proximo tick de hover. A base le
++    // HoverSequenceInterval; subclasses (arquivo) podem devolver o
++    // delay real do frame atual, limitado pelo piso/teto de config.
++    virtual int hoverSequenceIntervalMs() const;
++
+     /**
+      * @return The current opacity of the hover-animation. When implementing a custom painting-code for a hover-state
+      *         this opacity value should be respected.
+@@ -247,6 +252,10 @@ protected:
+ 
+     int hoverSequenceIndex() const;
+ 
++    // Makai: usado pelo hold de frame para desfazer o incremento do tick
++    // quando o proximo pixmap ainda nao foi carregado.
++    void setHoverSequenceIndexForFrameHold(int idx);
++
+     const KItemListWidgetInformant *informant() const;
+ 
+ private Q_SLOTS:

@@ -7,12 +7,10 @@ sem abrir o arquivo, sem F11.
 
 ## O que é / não é
 
-- **É:** plugin `kf6/thumbcreator` para Dolphin stock (sem recompilar o Dolphin).
-- **Não é:** vídeo com playback (MP4 continua slideshow do `ffmpegthumbs`,
-  fora deste escopo); APNG não é declarado nos MimeTypes.
-- **Sem o patch do Dolphin** (`makai-hover-animado.patch`): o plugin anima,
-  mas no relógio padrão do Dolphin. Com o patch: timer segue o delay real
-  do arquivo (piso/teto configuráveis).
+- **É:** plugin `kf6/thumbcreator` para Dolphin (GIF/WebP animados na miniatura ao passar o mouse).
+- **É também:** Dolphin customizado (v26.08.3 + patch `makai-hover-animado.patch`) compilado e instalado em `/usr/local` via `install.sh`, com wrapper `/usr/local/bin/dolphin-makai` que carrega o `QT_PLUGIN_PATH`.
+- **Não é:** vídeo com playback (MP4 continua slideshow do `ffmpegthumbs`, fora deste escopo); APNG não é declarado nos MimeTypes.
+- **Sem o patch do Dolphin:** o plugin anima, mas no relógio padrão do Dolphin (700ms). Com o patch: timer segue o delay real do arquivo (piso/teto configuráveis).
 
 ## Escopo PROVADO (não extrapole)
 
@@ -39,14 +37,23 @@ sem abrir o arquivo, sem F11.
 ```bash
 git clone https://github.com/MakaiForge/makai-animthumb.git
 cd makai-animthumb
-./install.sh                # detecta a distro, instala deps, compila e instala
+./install.sh                # detecta a distro, instala deps, compila plugin + Dolphin customizado, cria env persistente
 # Idioma do instalador: MAKAI_LANG=pt ./install.sh  (ou en)
 ```
 
 O script detecta o gerenciador de pacotes (`dnf`/`apt`/`pacman`/`zypper`),
-instala as dependências de build, compila com CMake+Ninja e instala em
-`/usr/local` (use `PREFIX=$HOME/.local ./install.sh` para instalação por
-usuário). Depois reinicie o Dolphin e passe o mouse sobre um GIF/WebP.
+instala as dependências de build, compila o plugin `animthumb` (KF6 thumbcreator),
+baixa o fonte do Dolphin v26.08.3, aplica o patch do hover animado, compila e
+instala o Dolphin customizado em `/usr/local`, cria o wrapper
+`/usr/local/bin/dolphin-makai` e grava o env persistente do Plasma
+(`~/.config/plasma-workspace/env/makai-animthumb.env`) com o `QT_PLUGIN_PATH`.
+
+Depois **faça logout e login (ou reinicie)** para o Plasma carregar o env, e
+então rode: `/usr/local/bin/dolphin-makai`
+
+O Dolphin do sistema (`/usr/bin/dolphin`, pacote do dnf/apt) **NÃO é alterado**.
+Para substituí-lo pelo customizado: `sudo dnf remove -y dolphin` (quebra o
+rastreio do dnf — faça por conta própria).
 
 ## Build manual
 
