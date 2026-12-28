@@ -1,95 +1,146 @@
-# PUBLICAR — handoff para subir o Makai AnimThumb no GitHub
+# PUBLICAR — guia para outra IA subir tudo no GitHub
 
-> Para quem vai fazer o push. O repositório já está pronto localmente.
-> Não precisa saber compilar nada para publicar.
+Este arquivo é o passo a passo completo para outra IA publicar o repositório
+`MakaiForge/makai-animthumb` e deixar o sistema pronto para qualquer usuário
+instalar com um comando.
 
-## Onde está
+## O que está neste repositório (já commitado localmente)
 
-```
-/mnt/4c52f57f-448b-480d-b4c8-cce849ffec20/img projeto/plugin/
-```
+Pasta: `/mnt/4c52f57f-448b-480d-b4c8-cce849ffec20/img projeto/plugin/`
 
-Commit já feito: `90f3d4d feat: animthumb thumbcreator GIF/WebP por sequenceIndex`
+Último commit local: `834e005 feat: instalador completo (plugin + Dolphin customizado + env persistente)`
 
-> Observação: a pasta fica num disco montado separado. Todo
-> comando git nela precisa da variável na frente:
-> `GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git ...`
-
-## O que vai para o GitHub (já commitado)
-
-| Arquivo | O que é |
+| Arquivo / pasta | O que é |
 |---|---|
-| `CMakeLists.txt` | build do plugin (CMake) |
-| `src/animthumb.cpp` | código do plugin (133 linhas) |
-| `src/animthumb.h` | header |
-| `src/animthumb.json` | manifesto do plugin (GIF/WebP, HandleSequences) |
-| `tests/fixtures/delay0.gif` | fixture de teste (delay 0) |
-| `tests/fixtures/frames601.gif` | fixture de teste (601 frames) |
-| `README.md` | documentação do projeto |
-| `LICENSE` | licença |
-| `.gitignore` | ignora build/ e binários |
+| `src/animthumb.cpp` | Código do plugin KF6 thumbcreator (GIF/WebP) |
+| `src/animthumb.h` | Header do plugin |
+| `src/animthumb.json` | Manifesto do plugin (MimeTypes, HandleSequences) |
+| `CMakeLists.txt` | Build do plugin (CMake + Ninja) |
+| `install.sh` | Instalador completo: plugin + Dolphin v26.08.3 customizado + patch + env persistente do Plasma + wrapper `/usr/local/bin/dolphin-makai` |
+| `makai-hover-animado.patch` | Patch do Dolphin v26.08.3 (timer por delay real, piso/teto, gate de cache-hit) |
+| `README.md` | Documentação PT/EN |
+| `LICENSE` | Licença MIT |
+| `.gitignore` | Ignora `build/`, `build-dolphin/`, binários, tarballs |
+| `tests/fixtures/delay0.gif` | Fixture de teste (delay 0) |
+| `tests/fixtures/frames601.gif` | Fixture de teste (601 frames) |
+| `PUBLICAR.md` | Este guia |
 
-## O que NÃO vai (fica só na máquina — não commitar)
+## O que NÃO entra no repositório (não commitar)
 
-- `artefatos/animthumb.so` e `libdolphinprivate.so.26.08.3`
-  (binários compilados; estão em `img projeto/artefatos/`, fora do repo)
-- `dolphin-patch/makai-hover-animado.patch` (patch experimental do Dolphin,
-  fora do v1 — fica em `img projeto/dolphin-patch/`)
-- Senhas, tokens, chaves privadas (`~/.ssh/id_ed25519` nunca sai da máquina)
+- Binários compilados (`.so`, `dolphin`, `libdolphinprivate.so.*`) — são gerados pelo `install.sh` na máquina do usuário
+- Tarball do Dolphin (`dolphin-26.08.3.tar.xz`) — baixado pelo `install.sh`
+- Diretórios `build/` e `build-dolphin/`
+- Chave privada SSH (`~/.ssh/id_ed25519`) — nunca sai da máquina
 
-## Passo a passo (faça nesta ordem)
+## Pré-requisito: autenticação no GitHub
 
-### 1. Criar o repositório vazio no GitHub
+O `gh` **não está instalado** nesta máquina. O push será por **SSH**.
 
-1. Entre em https://github.com/new
-2. Nome sugerido: `makai-animthumb`
-3. Visibilidade: **Public**
-4. **Não** marque "Add a README" nem ".gitignore" (o repo local já tem)
-5. Clique em **Create repository**
-6. Copie a URL SSH mostrada (formato `git@github.com:SEU-USUARIO/makai-animthumb.git`)
-
-### 2. Adicionar a chave SSH (só uma vez)
-
-A chave pública já foi gerada nesta máquina. Cole exatamente esta linha em
-https://github.com/settings/ssh/new (título: `makai-animthumb`):
+A chave pública já está gerada nesta máquina:
 
 ```
+~/.ssh/id_ed25519.pub
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAJsqP1kPsrx9+cYFd9Q0jowZmv/KoLDg6uDi1GeJT5w makai-animthumb
 ```
 
-A chave privada fica em `~/.ssh/id_ed25519` — **nunca** compartilhe esse arquivo.
+**A outra IA (ou usuário) deve:**
+1. Abrir https://github.com/settings/ssh/new
+2. Colar exatamente a linha acima (título: `makai-animthumb`)
+3. Clicar em **Add SSH key**
 
-### 3. Ligar o repo local ao GitHub e enviar
+Sem isso, o push retorna `Permission denied (publickey)`.
 
-No terminal, dentro de `img projeto/plugin/`:
+## Passo a passo para a outra IA executar
+
+Todos os comandos abaixo rodam nesta máquina. A pasta do repo fica num disco montado, então todo comando git precisa da variável na frente.
 
 ```bash
 export GIT_DISCOVERY_ACROSS_FILESYSTEM=1
-git remote add origin git@github.com:SEU-USUARIO/makai-animthumb.git
+cd "/mnt/4c52f57f-448b-480d-b4c8-cce849ffec20/img projeto/plugin"
+```
+
+### 1. Conferir estado do repo local
+
+```bash
+git log --oneline -3
+git status --porcelain
+git remote -v
+```
+
+Esperado:
+- Último commit: `834e005`
+- `git status` limpo (sem alterações não commitadas)
+- Remote: `origin	git@github.com:MakaiForge/makai-animthumb.git (fetch)` e `(push)`
+
+Se o remote não estiver configurado:
+
+```bash
+git remote add origin git@github.com:MakaiForge/makai-animthumb.git
+```
+
+### 2. Criar o repositório vazio no GitHub (se ainda não existe)
+
+Acessar https://github.com/new
+- Nome do repositório: `makai-animthumb`
+- Visibilidade: **Public**
+- **Não** marcar "Add a README"
+- **Não** marcar ".gitignore"
+- **Não** marcar "Add a license" (o repo local já tem LICENSE)
+- Clicar em **Create repository**
+
+### 3. Enviar para o GitHub
+
+```bash
+export GIT_DISCOVERY_ACROSS_FILESYSTEM=1
+cd "/mnt/4c52f57f-448b-480d-b4c8-cce849ffec20/img projeto/plugin"
 git push -u origin main
 ```
 
-Troque `SEU-USUARIO` pelo usuário da conta que criou o repositório no passo 1.
+### 4. Conferir no GitHub
 
-### 4. Conferir
+Abrir https://github.com/MakaiForge/makai-animthumb
+Deve aparecer:
+- `README.md`, `install.sh`, `CMakeLists.txt`, `src/`, `tests/`, `makai-hover-animado.patch`, `LICENSE`, `PUBLICAR.md`
+- Último commit: `834e005`
 
-Abra `https://github.com/SEU-USUARIO/makai-animthumb` no navegador.
-Deve aparecer o `README.md`, a pasta `src/` e o commit `90f3d4d`.
+### 5. (Opcional) Criar release v1
+
+No GitHub: Releases → Draft a new release
+- Tag: `v0.1.0`
+- Título: `Makai AnimThumb v0.1.0 — plugin + Dolphin customizado`
+- Descrição: resumo do que faz (GIF/WebP animados no hover do Dolphin)
+- **Não** anexar `.so` compilado (gerado pelo `install.sh` na máquina de cada usuário)
+
+## Depois do push — como qualquer usuário instala
+
+```bash
+git clone https://github.com/MakaiForge/makai-animthumb.git
+cd makai-animthumb
+./install.sh           # detecta a distro, instala deps, compila plugin + Dolphin customizado, cria env
+# Idioma: MAKAI_LANG=pt ./install.sh  (ou en)
+```
+
+Após o `install.sh`, o usuário deve **fazer logout e login** (ou reiniciar) para o Plasma carregar o `QT_PLUGIN_PATH`, e depois rodar:
+
+```bash
+/usr/local/bin/dolphin-makai
+```
+
+O Dolphin do sistema (`/usr/bin/dolphin`, pacote do dnf/apt) **não é alterado**.
 
 ## Problemas comuns
 
 | Sintoma | Causa | Correção |
 |---|---|---|
-| `fatal: não é um repositório git` | faltou a variável do disco montado | repetir com `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` na frente |
-| `Permission denied (publickey)` | chave não colada ou colada errada | repetir o passo 2 conferindo a linha |
-| `remote origin already exists` | remote já foi adicionado | `git remote set-url origin git@github.com:SEU-USUARIO/makai-animthumb.git` |
-| Push pediu senha do GitHub | conexão caiu para HTTPS | conferir a URL: tem que começar com `git@github.com:` |
+| `fatal: não é um repositório git` | faltou a variável do disco montado | rodar com `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` na frente |
+| `Permission denied (publickey)` | chave SSH não adicionada no GitHub | seguir a seção "Pré-requisito: autenticação no GitHub" |
+| `remote origin already exists` | remote já configurado | `git remote set-url origin git@github.com:MakaiForge/makai-animthumb.git` |
+| Push pediu senha do GitHub | URL caiu para HTTPS | conferir: tem que ser `git@github.com:MakaiForge/makai-animthumb.git` |
 
-## Depois do push (opcional)
+## Limites honestos (v1)
 
-- **Release v1:** em github.com → Releases → Draft a new release → tag `v0.1.0`.
-  Anexe o fonte zipado gerado pelo próprio GitHub. Não anexe `.so` compilado
-  sem rebuild limpo (gate: `readelf -d` sem RUNPATH de build-tree).
-- **GIF de demonstração:** grave o Dolphin em grade com o mouse entrando e
-  saindo do ícone animado, e legende a pilha (ex.: "Fedora 44 · KF6 6.32 ·
-  Qt 6.11 · relógio stock 700ms, sem patch").
+- Plugin suporta `image/gif` e `image/webp` somente.
+- Arquivo > 64 MiB: sem miniatura do plugin (fallback do sistema).
+- > 600 frames: wraparound truncado em 600.
+- Flatpak: o Dolphin Flatpak não enxerga plugin do host.
+- Prioridade do `animthumb` vs `imagethumbnail` em co-instalação no mesmo diretório não é garantida; o caminho confiável é `~/.local/lib64/qt6/plugins` com `QT_PLUGIN_PATH` persistente.
