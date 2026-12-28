@@ -1,0 +1,8 @@
+{
+    "CacheThumbnail": true,
+    "HandleSequences": true,
+    "KPlugin": {
+        "MimeTypes": ["image/gif", "image/webp"],
+        "Name": "Animated Images (animthumb)"
+    }
+}

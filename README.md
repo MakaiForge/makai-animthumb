@@ -1,0 +1,84 @@
+# Makai AnimThumb — GIF/WebP animados no hover do Dolphin (miniatura)
+
+Thumbcreator do KF6 (`KIO::ThumbnailCreator`) que entrega frames por
+`sequenceIndex` (com estado incremental no worker). Ao passar o mouse
+sobre GIF/WebP animado na grade do Dolphin, a miniatura se move —
+sem abrir o arquivo, sem F11.
+
+## O que é / não é
+
+- **É:** plugin `kf6/thumbcreator` para Dolphin stock (sem recompilar o Dolphin).
+- **Não é:** vídeo com playback (MP4 continua slideshow do `ffmpegthumbs`,
+  fora deste escopo); APNG não é declarado nos MimeTypes.
+- **Sem o patch do Dolphin** (`makai-hover-animado.patch`): o plugin anima,
+  mas no relógio padrão do Dolphin. Com o patch: timer segue o delay real
+  do arquivo (piso/teto configuráveis).
+
+## Escopo PROVADO (não extrapole)
+
+- **Provado:** Fedora 44 / KF6 6.32 / Qt 6.11 / Dolphin 26.08.3, decode
+  sequencial via `PreviewJob` e worker `thumbnail://`.
+- **Não provado:** outras distros/versões (Arch/Ubuntu/Gentoo), KF6 antigo,
+  prioridade vs `imagethumbnail` em co-instalação no mesmo diretório,
+  Flatpak (o Dolphin Flatpak não enxerga plugin do host).
+- **Instalação provada:** prefixo com `QT_PLUGIN_PATH` apontando para o
+  diretório `kf6/thumbcreator` (descoberta limpa). Install em `/usr` sem
+  esse env **não foi provado** nesta máquina — confira com o smoke abaixo.
+
+## Limites honestos (v1)
+
+- Só `image/gif` e `image/webp`.
+- Arquivo > 64 MiB: sem miniatura do plugin (fail honesto, fallback do sistema).
+- > 600 frames: wraparound truncado em 600 no plugin; o patch descarta os
+  delays acima de 600 (loop longo pode ser cortado).
+- Delay 0 em GIF: tratado como piso no patch do Dolphin; no plugin puro
+  vale o relógio do Dolphin stock.
+
+## Build
+
+Dependências: Qt6 (Core/Gui), KF6 KIO + CoreAddons (devel), ECM, CMake, ninja/gcc.
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake --build build
+sudo cmake --install build
+# OU por usuário (prefixo que o Qt enumere, ex.: ~/.local):
+# cmake -S . -B build -DCMAKE_INSTALL_PREFIX=$HOME/.local
+```
+
+Verifique a descoberta **antes** de culpar o plugin:
+
+```bash
+qmake6 -query QT_INSTALL_PLUGINS
+# o .so precisa estar em <QT_INSTALL_PLUGINS>/kf6/thumbcreator/
+# (ou em caminho do usuário que o kioworker enumere)
+QT_QPA_PLATFORM=offscreen <seu dolphin> --version   # smoke mínimo
+```
+
+Sem caminho visível ao `kioworker`, o `imagethumbnail` estático vence
+em silêncio (comportamento atual do KF6, não deste plugin).
+
+## Patch do Dolphin (experimental, opcional)
+
+- **Versão-alvo exata:** Dolphin **v26.08.3** (tag `e746d304…`, commit `2fdee20…`).
+  `git apply --check` foi verificado nessa árvore. Outras versões: drift
+  provável — reconfira os hunks antes de aplicar.
+- Aplica em: `src/kitemviews/kfileitemlistwidget.{cpp,h}`,
+  `kfileitemmodelrolesupdater.cpp`, `kitemlistwidget.{cpp,h}`.
+- O que faz: destrava o gate de sequência no cache-hit; parse de delays
+  por headers GIF/WebP (sem decodificar na GUI; teto 64MiB); timer por
+  delay real com piso/teto; buffer +20; hold sem perder índice.
+
+## Configuração (só vale com o patch)
+
+`~/.config/kdeglobals` `[PreviewSettings]`:
+- `HoverSequenceInterval` (teto, default Dolphin 700)
+- `HoverSequenceMinInterval` (piso, default Makai 33 → até ~30fps)
+
+## Testes neste repositório
+
+- `tests/fixtures/delay0.gif` e `frames601.gif` (limites).
+- Sem harness compilável neste repo v1: as provas de runtime foram feitas
+  com harnesses externos (worker/`PreviewJob`, logs `MAKAI-FPS`/`MAKAI-TEST`)
+  e estão **fora** deste pacote. Não prometemos teste via CMake aqui.
