@@ -129,6 +129,50 @@ Após o `install.sh`, o usuário deve **fazer logout e login** (ou reiniciar) pa
 
 O Dolphin do sistema (`/usr/bin/dolphin`, pacote do dnf/apt) **não é alterado**.
 
+## Passo a passo manual (sem install.sh)
+
+Dependências (exemplo no dnf): `qt6-qtbase-devel kf6-kio-devel extra-cmake-modules cmake gcc-c++ ninja-build git tar xz curl`.
+
+```bash
+# 1) Plugin (cmake do repo)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake --build build -j"$(nproc)"
+sudo cmake --install build
+mkdir -p ~/.local/lib64/qt6/plugins/kf6/thumbcreator
+cp -f /usr/local/lib64/plugins/kf6/thumbcreator/animthumb.so \
+     ~/.local/lib64/qt6/plugins/kf6/thumbcreator/animthumb.so
+
+# 2) Fonte do Dolphin v26.08.3
+curl -L -o dolphin-26.08.3.tar.xz \
+  https://download.kde.org/stable/release-service/26.08.3/src/dolphin-26.08.3.tar.xz
+tar -xf dolphin-26.08.3.tar.xz
+cd dolphin-26.08.3
+patch -p1 < ../makai-hover-animado.patch   # opcional; sem ele o timer é ~700ms
+
+cmake -S . -B build-dolphin -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake --build build-dolphin -j"$(nproc)"
+sudo cmake --install build-dolphin
+
+sudo bash -c 'mv /usr/local/bin/dolphin /usr/local/bin/dolphin.real 2>/dev/null || true'
+cat > /usr/local/bin/dolphin-makai <<'EOF'
+#!/bin/bash
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
+exec /usr/local/bin/dolphin.real "$@"
+EOF
+chmod +x /usr/local/bin/dolphin-makai
+
+mkdir -p ~/.config/plasma-workspace/env
+cat > ~/.config/plasma-workspace/env/makai-animthumb.env <<'EOF'
+#!/bin/bash
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
+EOF
+
+# 3) log out e login (Plasma carrega o env), depois:
+#    /usr/local/bin/dolphin-makai
+```
+
 ## Problemas comuns
 
 | Sintoma | Causa | Correção |

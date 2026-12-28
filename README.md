@@ -12,6 +12,19 @@ sem abrir o arquivo, sem F11.
 - **Não é:** vídeo com playback (MP4 continua slideshow do `ffmpegthumbs`, fora deste escopo); APNG não é declarado nos MimeTypes.
 - **Sem o patch do Dolphin:** o plugin anima, mas no relógio padrão do Dolphin (700ms). Com o patch: timer segue o delay real do arquivo (piso/teto configuráveis).
 
+## O que vai para o PC do usuário
+
+| Caminho | O que é |
+|---|---|
+| `/usr/local/lib64/plugins/kf6/thumbcreator/animthumb.so` | plugin (instalado via `cmake --install`) |
+| `~/.local/lib64/qt6/plugins/kf6/thumbcreator/animthumb.so` | cópia do plugin para o caminho que o Qt/Plasma descobre (`install.sh` faz essa cópia; necessária sem o env) |
+| `/usr/local/bin/dolphin.real` | Dolphin v26.08.3 customizado (binário renomeado de `/usr/local/bin/dolphin`) |
+| `/usr/local/bin/dolphin-makai` | wrapper: exporta `QT_PLUGIN_PATH` e `LD_LIBRARY_PATH` e executa `dolphin.real` |
+| `~/.config/plasma-workspace/env/makai-animthumb.env` | env persistente do Plasma (carregado em logout/login) |
+
+O Dolphin do sistema (`/usr/bin/dolphin`, pacote do dnf/apt) **não é alterado**;
+para substituí-lo, remova o pacote manualmente.
+
 ## Escopo PROVADO (não extrapole)
 
 - **Provado:** Fedora 44 / KF6 6.32 / Qt 6.11 / Dolphin 26.08.3, decode
@@ -28,7 +41,8 @@ sem abrir o arquivo, sem F11.
 - Só `image/gif` e `image/webp`.
 - Arquivo > 64 MiB: sem miniatura do plugin (fail honesto, fallback do sistema).
 - > 600 frames: wraparound truncado em 600 no plugin; o patch descarta os
-  delays acima de 600 (loop longo pode ser cortado).
+  delays acima de 600 (timer cai no teto de 700ms — o loop longo pode ser
+  cortado).
 - Delay 0 em GIF: tratado como piso no patch do Dolphin; no plugin puro
   vale o relógio do Dolphin stock.
 
@@ -55,6 +69,57 @@ O Dolphin do sistema (`/usr/bin/dolphin`, pacote do dnf/apt) **NÃO é alterado*
 Para substituí-lo pelo customizado: `sudo dnf remove -y dolphin` (quebra o
 rastreio do dnf — faça por conta própria).
 
+## Passo a passo manual (sem install.sh)
+
+Dependências (exemplo no dnf): `qt6-qtbase-devel kf6-kio-devel extra-cmake-modules cmake gcc-c++ ninja-build git tar xz curl`.
+
+```bash
+# 1) Plugin (cmake do repo)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake --build build -j"$(nproc)"
+sudo cmake --install build
+
+# cópia do plugin para o caminho que o Qt/Plasma descobre
+mkdir -p ~/.local/lib64/qt6/plugins/kf6/thumbcreator
+cp -f /usr/local/lib64/plugins/kf6/thumbcreator/animthumb.so \
+     ~/.local/lib64/qt6/plugins/kf6/thumbcreator/animthumb.so
+
+# 2) Fonte do Dolphin v26.08.3
+curl -L -o dolphin-26.08.3.tar.xz \
+  https://download.kde.org/stable/release-service/26.08.3/src/dolphin-26.08.3.tar.xz
+tar -xf dolphin-26.08.3.tar.xz
+cd dolphin-26.08.3
+
+# patch do hover animado (opcional; sem ele o timer é o padrão do Dolphin, ~700ms)
+patch -p1 < ../makai-hover-animado.patch
+
+# build + instala do Dolphin customizado
+cmake -S . -B build-dolphin -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake --build build-dolphin -j"$(nproc)"
+sudo cmake --install build-dolphin
+
+# renomear o binário e criar o wrapper
+sudo bash -c 'mv /usr/local/bin/dolphin /usr/local/bin/dolphin.real 2>/dev/null || true'
+cat > /usr/local/bin/dolphin-makai <<'EOF'
+#!/bin/bash
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
+exec /usr/local/bin/dolphin.real "$@"
+EOF
+chmod +x /usr/local/bin/dolphin-makai
+
+# env persistente do Plasma
+mkdir -p ~/.config/plasma-workspace/env
+cat > ~/.config/plasma-workspace/env/makai-animthumb.env <<'EOF'
+#!/bin/bash
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
+EOF
+
+# 3) log out e login (Plasma carrega o env), depois:
+#    /usr/local/bin/dolphin-makai
+```
+
 ## Build manual
 
 Dependências: Qt6 (Core/Gui), KF6 KIO + CoreAddons (devel), ECM, CMake, ninja/gcc.
@@ -62,7 +127,7 @@ Dependências: Qt6 (Core/Gui), KF6 KIO + CoreAddons (devel), ECM, CMake, ninja/g
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_INSTALL_PREFIX=/usr/local
-cmake --build build
+cmake --build build -j"$(nproc)"
 sudo cmake --install build
 # OU por usuário (prefixo que o Qt enumere, ex.: ~/.local):
 # cmake -S . -B build -DCMAKE_INSTALL_PREFIX=$HOME/.local

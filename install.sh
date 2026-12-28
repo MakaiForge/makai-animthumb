@@ -34,10 +34,10 @@ t() {
 }
 
 # ---------------------------- pacotes por gerenciador ----------------------------
-PM_DNF="qt6-qtbase-devel kf6-kio-devel extra-cmake-modules cmake gcc-c++ ninja-build git tar xz"
-PM_APT="qt6-base-dev libkf6kio-dev extra-cmake-modules cmake g++ ninja-build git tar xz-utils"
-PM_PACMAN="qt6-base kio extra-cmake-modules cmake gcc ninja git tar xz"
-PM_ZYPPER="qt6-base-devel kio-devel extra-cmake-modules cmake gcc-c++ ninja git tar xz"
+PM_DNF="qt6-qtbase-devel kf6-kio-devel extra-cmake-modules cmake gcc-c++ ninja-build git tar xz curl"
+PM_APT="qt6-base-dev libkf6kio-dev extra-cmake-modules cmake g++ ninja-build git tar xz-utils curl"
+PM_PACMAN="qt6-base kio extra-cmake-modules cmake gcc ninja git tar xz curl"
+PM_ZYPPER="qt6-base-devel kio-devel extra-cmake-modules cmake gcc-c++ ninja git tar xz curl"
 
 detect_pm() {
   if command -v dnf >/dev/null 2>&1; then echo dnf
@@ -140,7 +140,11 @@ fi
 
 echo "[3/6] $(t 'Aplicando patch do hover animado…' 'Applying hover animation patch…')"
 if [ -f "$DOLPHIN_PATCH" ]; then
-  (cd "$DOLPHIN_SRC_DIR" && patch -p1 < "$DOLPHIN_PATCH") || true
+  if (cd "$DOLPHIN_SRC_DIR" && patch -p1 < "$DOLPHIN_PATCH"); then
+    log "Patch do hover aplicado."
+  else
+    err "Patch do hover NÃO aplicado — Dolphin será instalado SEM o patch (timer padrão do Dolphin, ~700ms)."
+  fi
 else
   err "Patch não encontrado em $DOLPHIN_PATCH — o Dolphin será instalado SEM o patch de hover."
 fi
