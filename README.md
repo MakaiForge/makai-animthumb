@@ -34,7 +34,21 @@ sem abrir o arquivo, sem F11.
 - Delay 0 em GIF: tratado como piso no patch do Dolphin; no plugin puro
   vale o relógio do Dolphin stock.
 
-## Build
+## Instalação rápida (recomendado)
+
+```bash
+git clone https://github.com/MakaiForge/makai-animthumb.git
+cd makai-animthumb
+./install.sh                # detecta a distro, instala deps, compila e instala
+# Idioma do instalador: MAKAI_LANG=pt ./install.sh  (ou en)
+```
+
+O script detecta o gerenciador de pacotes (`dnf`/`apt`/`pacman`/`zypper`),
+instala as dependências de build, compila com CMake+Ninja e instala em
+`/usr/local` (use `PREFIX=$HOME/.local ./install.sh` para instalação por
+usuário). Depois reinicie o Dolphin e passe o mouse sobre um GIF/WebP.
+
+## Build manual
 
 Dependências: Qt6 (Core/Gui), KF6 KIO + CoreAddons (devel), ECM, CMake, ninja/gcc.
 
