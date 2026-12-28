@@ -21,6 +21,9 @@ sem abrir o arquivo, sem F11.
 | `/usr/local/bin/dolphin.real` | Dolphin v26.08.3 customizado (binário renomeado de `/usr/local/bin/dolphin`) |
 | `/usr/local/bin/dolphin-makai` | wrapper: exporta `QT_PLUGIN_PATH` e `LD_LIBRARY_PATH` e executa `dolphin.real` |
 | `~/.config/plasma-workspace/env/makai-animthumb.env` | env persistente do Plasma (carregado em logout/login) |
+| `binarios/animthumb.so` | cópia do plugin compilado |
+| `binarios/libdolphinprivate.so.26.08.3` | lib do Dolphin customizado (dependência) |
+| `binarios/dolphin.real` | binário do Dolphin customizado |
 
 O Dolphin do sistema (`/usr/bin/dolphin`, pacote do dnf/apt) **não é alterado**;
 para substituí-lo, remova o pacote manualmente.

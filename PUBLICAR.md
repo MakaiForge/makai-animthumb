@@ -20,14 +20,17 @@ Pasta: `/mnt/4c52f57f-448b-480d-b4c8-cce849ffec20/img projeto/plugin/`
 | `makai-hover-animado.patch` | Patch do Dolphin v26.08.3 (timer por delay real, piso/teto, gate de cache-hit) |
 | `README.md` | Documentação PT/EN |
 | `LICENSE` | Licença MIT |
-| `.gitignore` | Ignora `build/`, `build-dolphin/`, binários, tarballs |
+| `.gitignore` | Ignora `build/`, `build-dolphin/`, tarballs (exceto `binarios/`) |
 | `tests/fixtures/delay0.gif` | Fixture de teste (delay 0) |
 | `tests/fixtures/frames601.gif` | Fixture de teste (601 frames) |
+| `binarios/animthumb.so` | Cópia do plugin compilado |
+| `binarios/libdolphinprivate.so.26.08.3` | Lib do Dolphin customizado (dependência) |
+| `binarios/dolphin.real` | Binário do Dolphin customizado |
 | `PUBLICAR.md` | Este guia |
 
 ## O que NÃO entra no repositório (não commitar)
 
-- Binários compilados (`.so`, `dolphin`, `libdolphinprivate.so.*`) — são gerados pelo `install.sh` na máquina do usuário
+- Binários gerados em `build/` e `build-dolphin/` — ficam de fora (a cópia versionada está em `binarios/`)
 - Tarball do Dolphin (`dolphin-26.08.3.tar.xz`) — baixado pelo `install.sh`
 - Diretórios `build/` e `build-dolphin/`
 - Chave privada SSH (`~/.ssh/id_ed25519`) — nunca sai da máquina
