@@ -27,6 +27,8 @@ sem abrir o arquivo, sem F11.
 | `/usr/local/bin/dolphin.real` | Dolphin v26.08.3 customizado (binário renomeado de `/usr/local/bin/dolphin`) |
 | `/usr/local/bin/dolphin-makai` | wrapper: exporta `QT_PLUGIN_PATH` e `LD_LIBRARY_PATH` e executa `dolphin.real` |
 | `~/.config/plasma-workspace/env/makai-animthumb.env` | env persistente do Plasma (carregado em logout/login) |
+| `~/.config/environment.d/90-makai-animthumb.conf` | env do systemd --user (carregado no login; vale p/ Dolphin do menu e kioworker) |
+| `~/.config/systemd/user/makai-animthumb-env.service` | service --user habilitado: reaplica QT_PLUGIN_PATH/LD_LIBRARY_PATH no login (arquivo versionado em systemd/ no repo) |
 | `binarios/animthumb.so` | cópia do plugin compilado |
 | `binarios/libdolphinprivate.so.26.08.3` | lib do Dolphin customizado (dependência) |
 | `binarios/dolphin.real` | binário do Dolphin customizado |
@@ -107,23 +109,38 @@ cmake -S . -B build-dolphin -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_
 cmake --build build-dolphin -j"$(nproc)"
 sudo cmake --install build-dolphin
 
-# renomear o binário e criar o wrapper
-sudo bash -c 'mv /usr/local/bin/dolphin /usr/local/bin/dolphin.real 2>/dev/null || true'
-cat > /usr/local/bin/dolphin-makai <<'EOF'
+# renomear o binario e criar o wrapper
+# ATENCAO: se dolphin-makai for symlink p/ dolphin.real, 'cat >' sobrescreve o ELF
+# e o wrapper entra em loop nele mesmo. Remova o link ANTES de escrever.
+sudo mv /usr/local/bin/dolphin /usr/local/bin/dolphin.real
+sudo rm -f /usr/local/bin/dolphin-makai
+sudo tee /usr/local/bin/dolphin-makai >/dev/null <<'EOF'
 #!/bin/bash
-export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins:/usr/local/lib64/plugins"
 export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
 exec /usr/local/bin/dolphin.real "$@"
 EOF
-chmod +x /usr/local/bin/dolphin-makai
+sudo chmod +x /usr/local/bin/dolphin-makai
 
-# env persistente do Plasma
-mkdir -p ~/.config/plasma-workspace/env
+# env persistente: Plasma + systemd user (environment.d) — plugin sobe no login
+mkdir -p ~/.config/plasma-workspace/env ~/.config/environment.d
 cat > ~/.config/plasma-workspace/env/makai-animthumb.env <<'EOF'
 #!/bin/bash
-export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins:/usr/local/lib64/plugins"
 export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
 EOF
+cat > ~/.config/environment.d/90-makai-animthumb.conf <<EOF
+QT_PLUGIN_PATH=$HOME/.local/lib64/qt6/plugins:/usr/local/lib64/plugins
+LD_LIBRARY_PATH=/usr/local/lib64:$HOME/.local/lib64
+EOF
+systemctl --user import-environment QT_PLUGIN_PATH LD_LIBRARY_PATH
+dbus-update-activation-environment QT_PLUGIN_PATH LD_LIBRARY_PATH 2>/dev/null || true
+
+# service systemd --user (versionado neste repo em systemd/)
+mkdir -p ~/.config/systemd/user
+cp -f systemd/makai-animthumb-env.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now makai-animthumb-env.service
 
 # 3) log out e login (Plasma carrega o env), depois:
 #    /usr/local/bin/dolphin-makai

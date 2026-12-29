@@ -8,7 +8,7 @@
 #   2. Compila e instala o plugin animthumb (KF6 thumbcreator, GIF/WebP)
 #   3. Baixa o fonte do Dolphin v26.08.3, aplica o patch do hover animado
 #   4. Compila e instala o Dolphin customizado em /usr/local
-#   5. Gera o env persistente do Plasma (QT_PLUGIN_PATH) para descoberta
+#   5. Gera env persistente Plasma + systemd user (environment.d + service) p/ descoberta
 #   6. Cria o wrapper /usr/local/bin/dolphin-makai
 #
 # Resultado: GIFs e WebP animam na miniatura do Dolphin ao passar o mouse.
@@ -163,34 +163,71 @@ else
 fi
 
 # Renomear o binário original para .real e criar wrapper com env
+# CUIDADO: dolphin-makai NUNCA pode ser symlink p/ dolphin.real.
+# 'cat > symlink' segue o link e sobrescreve o ELF -> wrapper exec nele mesmo (loop).
+# Por isso: rm -f do wrapper ANTES de escrever, e escrita via tee (sudo se preciso).
 DOLPHIN_BIN="$PREFIX/bin/dolphin"
-if [ -f "$DOLPHIN_BIN" ]; then
-  mv -f "$DOLPHIN_BIN" "$PREFIX/bin/dolphin.real" 2>/dev/null || true
+DOLPHIN_REAL="$PREFIX/bin/dolphin.real"
+WRAPPER="$PREFIX/bin/dolphin-makai"
+run_prefix() { if [ -w "$PREFIX" ] || [ "$(id -u)" -eq 0 ]; then "$@"; else $SUDO "$@"; fi; }
+if [ -f "$DOLPHIN_BIN" ] && [ ! -L "$DOLPHIN_BIN" ]; then
+  run_prefix mv -f "$DOLPHIN_BIN" "$DOLPHIN_REAL"
 fi
-
-cat > "$PREFIX/bin/dolphin-makai" <<ENVEOF
+if [ ! -f "$DOLPHIN_REAL" ] || head -c 2 "$DOLPHIN_REAL" 2>/dev/null | grep -q '^#!'; then
+  err "dolphin.real ausente/corrompido (virou script?) — restaure binarios/dolphin.real ou reinstale."
+fi
+run_prefix rm -f "$WRAPPER"
+run_prefix tee "$WRAPPER" >/dev/null <<ENVEOF
 #!/bin/bash
-export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
-export LD_LIBRARY_PATH="$PREFIX/lib64:\$HOME/.local/lib64"
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins:$PREFIX/lib64/plugins"
+export LD_LIBRARY_PATH="$PREFIX/lib64:$HOME/.local/lib64"
 exec "$PREFIX/bin/dolphin.real" "\$@"
 ENVEOF
-chmod +x "$PREFIX/bin/dolphin-makai"
-log "Wrapper criado em: $PREFIX/bin/dolphin-makai"
+run_prefix chmod +x "$WRAPPER"
+log "Wrapper criado em: $WRAPPER"
 
 # ==============================================================================
 # PASSO 4 — env persistente do Plasma (QT_PLUGIN_PATH)
 # ==============================================================================
-echo "[4/6] $(t 'Configurando env persistente do Plasma…' 'Setting up persistent Plasma env…')"
+echo "[4/6] $(t 'Configurando env persistente (Plasma + systemd user)…' 'Setting up persistent env (Plasma + systemd user)…')"
+QT_PLUGIN_PATH_VALUE="$HOME/.local/lib64/qt6/plugins:$PREFIX/lib64/plugins"
+LD_LIBRARY_PATH_VALUE="$PREFIX/lib64:$HOME/.local/lib64"
+# 4a) Plasma (login grafico KDE)
 PLASMA_ENV_DIR="$HOME/.config/plasma-workspace/env"
 mkdir -p "$PLASMA_ENV_DIR"
 cat > "$PLASMA_ENV_DIR/makai-animthumb.env" <<ENVEOF
 #!/bin/bash
-export QT_PLUGIN_PATH="\$HOME/.local/lib64/qt6/plugins"
-export LD_LIBRARY_PATH="$PREFIX/lib64:\$HOME/.local/lib64"
+export QT_PLUGIN_PATH="$QT_PLUGIN_PATH_VALUE"
+export LD_LIBRARY_PATH="$LD_LIBRARY_PATH_VALUE"
 ENVEOF
 chmod +x "$PLASMA_ENV_DIR/makai-animthumb.env"
+log "Env Plasma: $PLASMA_ENV_DIR/makai-animthumb.env"
+# 4b) systemd --user (environment.d) — carregado no login, vale p/ Dolphin aberto
+#     pelo menu/atalho e p/ os kioworker thumbnail spawned pelo KIO. E o
+#     mecanismo que faz o plugin "subir junto com o sistema" sem depender do wrapper.
+mkdir -p "$HOME/.config/environment.d"
+cat > "$HOME/.config/environment.d/90-makai-animthumb.conf" <<ENVEOF
+QT_PLUGIN_PATH=$QT_PLUGIN_PATH_VALUE
+LD_LIBRARY_PATH=$LD_LIBRARY_PATH_VALUE
+ENVEOF
+log "Env systemd user: ~/.config/environment.d/90-makai-animthumb.conf"
+# 4c) Aplica ja na sessao atual (processos novos ja nascem com o env; sem relogin)
+if command -v systemctl >/dev/null 2>&1; then
+  QT_PLUGIN_PATH="$QT_PLUGIN_PATH_VALUE" LD_LIBRARY_PATH="$LD_LIBRARY_PATH_VALUE" \
+    systemctl --user import-environment QT_PLUGIN_PATH LD_LIBRARY_PATH 2>/dev/null || true
+  command -v dbus-update-activation-environment >/dev/null 2>&1 && \
+    dbus-update-activation-environment QT_PLUGIN_PATH LD_LIBRARY_PATH 2>/dev/null || true
+  export QT_PLUGIN_PATH="$QT_PLUGIN_PATH_VALUE" LD_LIBRARY_PATH="$LD_LIBRARY_PATH_VALUE"
+fi
+# 4d) Unit systemd --user versionada no repo (systemd/), habilitada p/ subir no login
+if [ -f "$SCRIPT_DIR/systemd/makai-animthumb-env.service" ]; then
+  mkdir -p "$HOME/.config/systemd/user"
+  cp -f "$SCRIPT_DIR/systemd/makai-animthumb-env.service" "$HOME/.config/systemd/user/makai-animthumb-env.service"
+  systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user enable --now makai-animthumb-env.service 2>/dev/null || true
+  log "Service habilitado: makai-animthumb-env.service (systemctl --user status makai-animthumb-env)"
+fi
 log "Env gravado em: $PLASMA_ENV_DIR/makai-animthumb.env"
-log "$(t 'IMPORTANTE: faça logout e login (ou reinicie) para o Plasma carregar o env.' 'IMPORTANT: log out and log in (or reboot) so Plasma loads the env.')"
 
 # ==============================================================================
 # PASSO 5 — verificação
@@ -200,6 +237,14 @@ echo "  Plugin: $USER_PLUGIN_DIR/animthumb.so"
 [ -f "$USER_PLUGIN_DIR/animthumb.so" ] && echo "  ✅ $(t 'plugin presente' 'plugin present')" || echo "  ❌ $(t 'plugin AUSENTE' 'plugin MISSING')"
 [ -f "$PREFIX/bin/dolphin.real" ] && echo "  ✅ Dolphin customizado instalado" || echo "  ⚠️  Dolphin customizado não encontrado em $PREFIX/bin"
 [ -f "$PREFIX/bin/dolphin-makai" ] && echo "  ✅ Wrapper dolphin-makai criado" || echo "  ⚠️  Wrapper não encontrado"
+[ -L "$PREFIX/bin/dolphin-makai" ] && echo "  ❌ dolphin-makai e SYMLINK (risco loop) — recrie sem link" || true
+if [ -f "$PREFIX/bin/dolphin.real" ] && head -c 2 "$PREFIX/bin/dolphin.real" 2>/dev/null | grep -q '^#!'; then
+  echo "  ❌ dolphin.real virou script (wrapper sobrescreveu o ELF) — restaure binarios/dolphin.real"
+else
+  echo "  ✅ dolphin.real ok (ELF)"
+fi
+[ -f "$HOME/.config/environment.d/90-makai-animthumb.conf" ] && echo "  ✅ systemd user env (environment.d)" || echo "  ❌ environment.d ausente"
+[ -f "$HOME/.config/systemd/user/makai-animthumb-env.service" ] && echo "  ✅ systemd user service instalado" || echo "  ⚠️  systemd user service nao instalado"
 
 # ==============================================================================
 # PASSO 6 — instruções finais
@@ -208,7 +253,7 @@ echo ""
 echo "============================================================"
 if [ "$LANG_SEL" = "pt" ]; then
   echo "  Pronto! Para usar o Dolphin com GIFs animados:"
-  echo "    1. Faça logout e login (ou reinicie) — o Plasma carrega o QT_PLUGIN_PATH."
+  echo "    1. Feche o Dolphin aberto e reabra com dolphin-makai (sem relogin) — ou relogue p/ o systemd user carregar o env."
   echo "    2. Rode: /usr/local/bin/dolphin-makai"
   echo "    3. Abra uma pasta com GIF/WebP e passe o mouse sobre a miniatura."
   echo ""

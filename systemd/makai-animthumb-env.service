@@ -1,0 +1,14 @@
+[Unit]
+Description=Makai AnimThumb - env (QT_PLUGIN_PATH/LD_LIBRARY_PATH) p/ kioworker carregar animthumb.so
+Documentation=https://github.com/MakaiForge/makai-animthumb
+After=default.target
+
+[Service]
+Type=oneshot
+Environment=QT_PLUGIN_PATH=%h/.local/lib64/qt6/plugins:/usr/local/lib64/plugins
+Environment=LD_LIBRARY_PATH=/usr/local/lib64:%h/.local/lib64
+ExecStart=-/usr/bin/systemctl --user import-environment QT_PLUGIN_PATH LD_LIBRARY_PATH
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target
