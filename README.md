@@ -1,3 +1,9 @@
+<p align="center">
+  <a href="README.md">🇧🇷 Português</a> ·
+  <a href="README.es.md">🇪🇸 Español</a> ·
+  <a href="README.en.md">🇺🇸 English</a>
+</p>
+
 # Makai AnimThumb — GIF/WebP animados no hover do Dolphin (miniatura)
 
 Thumbcreator do KF6 (`KIO::ThumbnailCreator`) que entrega frames por
