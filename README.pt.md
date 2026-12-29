@@ -26,7 +26,31 @@ Thumbcreator do KF6 (`KIO::ThumbnailCreator`) que entrega frames por
 sobre GIF/WebP animado na grade do Dolphin, a miniatura se move —
 sem abrir o arquivo, sem F11.
 
-## Instalar em um comando
+## Instalar (usuario final) - sem compilar, direto da Release
+
+Baixa a release pronta com os **dois plugins juntos** (plugin `animthumb` +
+Dolphin com MAKAI-ALL) e instala em `~/.local` - nada de build no seu PC.
+O servico `systemd --user` sobe junto com a sessao e importa o
+`QT_PLUGIN_PATH` para o `kioworker` achar o plugin. Requer Dolphin
+**26.08.3** x86_64 casado com o KF6/Qt6 da build; se a sua versao nao
+bater, o instalador recusa o MAKAI-ALL e cai para **plugin-only (hover)**.
+
+```bash
+TAG=v0.2.0; ARCH=$(uname -m); ASSET=makai-animthumb-$TAG-dolphin26.08.3-$ARCH.tar.gz
+curl -fL -O https://github.com/MakaiForge/makai-animthumb/releases/download/$TAG/$ASSET
+curl -fL -O https://github.com/MakaiForge/makai-animthumb/releases/download/$TAG/$ASSET.sha256
+sha256sum -c $ASSET.sha256
+git clone --depth 1 https://github.com/MakaiForge/makai-animthumb.git /tmp/makai-animthumb
+bash /tmp/makai-animthumb/instalar-release.sh --tarball ./$ASSET
+# depois: logout + login (o systemd --user carrega o env na sessao)
+~/.local/bin/dolphin-makai   # tudo anima (MAKAI-ALL) | dolphin normal = so hover
+```
+
+> Abaixo desta secao fica o repositorio **em desenvolvimento**: quem quiser
+> compilar do zero, testar ou contribuir e bem-vindo (ver no final).
+
+
+## Desenvolvimento - compilar do zero (`./install.sh`)
 
 Clone o repositório e rode o instalador:
 
@@ -235,3 +259,7 @@ em silêncio (comportamento atual do KF6, não deste plugin).
 - Sem harness compilável neste repo v1: as provas de runtime foram feitas
   com harnesses externos (worker/`PreviewJob`, logs `MAKAI-FPS`/`MAKAI-TEST`)
   e estão **fora** deste pacote. Não prometemos teste via CMake aqui.
+
+## Desenvolver / contribuir
+
+Repositorio de desenvolvimento: compile do zero com `./install.sh` (build manual abaixo), rode os fixtures em `tests/` e abra PRs ou novas releases a vontade - fixes de build por versao do Dolphin/KF6 e novos tarballs por matriz (versao x arch) sao bem-vindos. Guia de publicacao: `PUBLICAR.md`.

@@ -26,7 +26,31 @@ KF6 thumbcreator (`KIO::ThumbnailCreator`) that delivers frames by
 animated GIF/WebP in the Dolphin grid makes the thumbnail move —
 no opening the file, no F11.
 
-## Install in one command
+## Install (end user) - no building, straight from the Release
+
+Downloads the ready release with **both plugins together** (`animthumb`
+plugin + Dolphin with MAKAI-ALL) and installs to `~/.local` - no build on
+your PC. The `systemd --user` service starts with your session and imports
+`QT_PLUGIN_PATH` so the `kioworker` finds the plugin. Requires Dolphin
+**26.08.3** x86_64 matching the build KF6/Qt6; on mismatch the installer
+refuses MAKAI-ALL and falls back to **plugin-only (hover)**.
+
+```bash
+TAG=v0.2.0; ARCH=$(uname -m); ASSET=makai-animthumb-$TAG-dolphin26.08.3-$ARCH.tar.gz
+curl -fL -O https://github.com/MakaiForge/makai-animthumb/releases/download/$TAG/$ASSET
+curl -fL -O https://github.com/MakaiForge/makai-animthumb/releases/download/$TAG/$ASSET.sha256
+sha256sum -c $ASSET.sha256
+git clone --depth 1 https://github.com/MakaiForge/makai-animthumb.git /tmp/makai-animthumb
+bash /tmp/makai-animthumb/instalar-release.sh --tarball ./$ASSET
+# then: log out + back in (systemd --user loads the env into the session)
+~/.local/bin/dolphin-makai   # everything animates (MAKAI-ALL) | stock dolphin = hover only
+```
+
+> Below this section is the **development** repository: building from
+> scratch, testing and contributions are welcome (see the end).
+
+
+## Development - build from scratch (`./install.sh`)
 
 Clone the repository and run the installer:
 
@@ -86,7 +110,7 @@ to replace it, remove the package manually.
 - Delay 0 in GIF: treated as floor in the Dolphin patch; in the pure plugin
   the stock Dolphin clock applies.
 
-## Quick install (recommended)
+## Development - build from scratch (`./install.sh`)
 
 ```bash
 git clone https://github.com/MakaiForge/makai-animthumb.git
@@ -235,3 +259,7 @@ Without a path visible to `kioworker`, the static `imagethumbnail` silently wins
 - No buildable harness in this v1 repo: runtime proofs were done with
   external harnesses (worker/`PreviewJob`, `MAKAI-FPS`/`MAKAI-TEST` logs)
   and are **outside** this package. We don't promise CMake tests here.
+
+## Develop / contribute
+
+Development repository: build from scratch with `./install.sh` (manual build below), run the fixtures in `tests/`, and feel free to open PRs or new releases - per-version Dolphin/KF6 build fixes and new per-matrix release tarballs are welcome. Publishing guide: `PUBLICAR.md`.

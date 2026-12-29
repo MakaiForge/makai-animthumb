@@ -192,3 +192,13 @@ EOF
 - > 600 frames: wraparound truncado em 600.
 - Flatpak: o Dolphin Flatpak não enxerga plugin do host.
 - Prioridade do `animthumb` vs `imagethumbnail` em co-instalação no mesmo diretório não é garantida; o caminho confiável é `~/.local/lib64/qt6/plugins` com `QT_PLUGIN_PATH` persistente.
+
+## Release instalavel (sem compilar no PC do usuario)
+
+```bash
+./scripts/package-release.sh v0.2.0 26.08.3   # dist/*.tar.gz + .sha256 (binarios/ casados c/ a versao)
+git tag v0.2.0 && git push origin main v0.2.0
+gh release create v0.2.0 dist/makai-animthumb-v0.2.0-dolphin26.08.3-x86_64.tar.gz dist/makai-animthumb-v0.2.0-dolphin26.08.3-x86_64.tar.gz.sha256 -t v0.2.0 -n 'Makai AnimThumb v0.2.0: plugin animthumb + Dolphin MAKAI-ALL (26.08.3). Instalar: bash instalar-release.sh --tag v0.2.0'
+```
+
+No PC do usuario: `bash instalar-release.sh --tag v0.2.0` (confere sha256, recusa MAKAI-ALL se a versao nao bater e cai p/ plugin-only, habilita o systemd --user).

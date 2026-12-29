@@ -27,7 +27,31 @@ sobre un GIF/WebP animado en la vista de miniaturas del Dolphin, la
 miniatura se mueve —
 sin abrir el archivo, sin F11.
 
-## Instalar en un comando
+## Instalar (usuario final) - sin compilar, directo desde la Release
+
+Descarga la release lista con los **dos plugins juntos** (plugin
+`animthumb` + Dolphin con MAKAI-ALL) y instala en `~/.local` - sin build
+en tu PC. El servicio `systemd --user` arranca con la sesion e importa el
+`QT_PLUGIN_PATH` para que el `kioworker` encuentre el plugin. Requiere
+Dolphin **26.08.3** x86_64 casado con el KF6/Qt6 de la build; si tu version
+no coincide, el instalador rechaza MAKAI-ALL y cae a **solo plugin (hover)**.
+
+```bash
+TAG=v0.2.0; ARCH=$(uname -m); ASSET=makai-animthumb-$TAG-dolphin26.08.3-$ARCH.tar.gz
+curl -fL -O https://github.com/MakaiForge/makai-animthumb/releases/download/$TAG/$ASSET
+curl -fL -O https://github.com/MakaiForge/makai-animthumb/releases/download/$TAG/$ASSET.sha256
+sha256sum -c $ASSET.sha256
+git clone --depth 1 https://github.com/MakaiForge/makai-animthumb.git /tmp/makai-animthumb
+bash /tmp/makai-animthumb/instalar-release.sh --tarball ./$ASSET
+# despues: logout + login (systemd --user carga el env en la sesion)
+~/.local/bin/dolphin-makai   # todo anima (MAKAI-ALL) | dolphin normal = solo hover
+```
+
+> Debajo de esta seccion esta el repositorio **en desarrollo**: quien quiera
+> compilar desde cero, probar o contribuir es bienvenido (ver el final).
+
+
+## Desarrollo - compilar desde cero (`./install.sh`)
 
 Clona el repositorio y ejecuta el instalador:
 
@@ -87,7 +111,7 @@ para reemplazarlo, elimine el paquete manualmente.
 - Delay 0 en GIF: tratado como piso en el patch de Dolphin; en el plugin puro
   vale el reloj del Dolphin stock.
 
-## Instalación rápida (recomendado)
+## Desarrollo - compilar desde cero (`./install.sh`)
 
 ```bash
 git clone https://github.com/MakaiForge/makai-animthumb.git
@@ -237,3 +261,7 @@ en silencio (comportamiento actual de Qt, no de este plugin).
 - Sin harness compilable en este repo v1: las pruebas de runtime fueron
   con harnesses externos (worker/`PreviewJob`, logs `MAKAI-FPS`/`MAKAI-TEST`)
   y están **fuera** de este paquete. No prometemos prueba vía CMake aquí.
+
+## Desarrollar / contribuir
+
+Repositorio de desarrollo: compila desde cero con `./install.sh` (build manual abajo), ejecuta los fixtures en `tests/` y abre PRs o nuevas releases con confianza - fixes por version de Dolphin/KF6 y nuevos tarballs por matriz son bienvenidos. Guia: `PUBLICAR.md`.
