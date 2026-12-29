@@ -70,7 +70,7 @@
      KStandardItemListView::slotItemsRemoved(itemRanges);
  }
  
-@@ -472,3 +486,204 @@
+@@ -472,3 +486,209 @@
  }
  
  #include "moc_kfileitemlistview.cpp"
@@ -263,6 +263,11 @@
 +        m_makaiTriggerTimer->setSingleShot(true);
 +        m_makaiTriggerTimer->setInterval(250);
 +        connect(m_makaiTriggerTimer, &QTimer::timeout, this, [this] {
++            // Makai: transactionEnd dispara durante o proprio preload (frames
++            // entrando no model); stop+start aqui reiniciaria o preload sem fim.
++            if (m_makaiAllPlaying || m_makaiPreloadCurrent) {
++                return;
++            }
 +            makaiStopAllSequences();
 +            makaiStartAllSequences();
 +        });
