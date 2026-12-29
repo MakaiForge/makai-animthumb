@@ -1,5 +1,327 @@
-diff --git a/src/kitemviews/kfileitemlistwidget.cpp b/src/kitemviews/kfileitemlistwidget.cpp
-index ccb1819..d42b909 100644
+--- a/src/kitemviews/kfileitemlistview.cpp
++++ b/src/kitemviews/kfileitemlistview.cpp
+@@ -12,14 +12,22 @@
+ #include "private/kitemviewsutils.h"
+ #include "private/kpixmapmodifier.h"
+ 
++#include "dolphindebug.h"
++
++#include <KConfigGroup>
+ #include <KIconLoader>
++#include <KSharedConfig>
+ 
+ #include <QGraphicsScene>
+ #include <QGraphicsView>
+ #include <QIcon>
+ #include <QMimeDatabase>
+ #include <QPainter>
++#include <QLoggingCategory>
++#include <QPixmap>
+ #include <QTimer>
++#include <QUrl>
++#include <QVector>
+ 
+ // #define KFILEITEMLISTVIEW_DEBUG
+ 
+@@ -233,6 +241,7 @@
+ 
+ void KFileItemListView::onModelChanged(KItemModelBase *current, KItemModelBase *previous)
+ {
++    makaiStopAllSequences(); // Makai: modelo novo invalida candidatos/widgets antigos
+     Q_ASSERT(qobject_cast<KFileItemModel *>(current));
+     KStandardItemListView::onModelChanged(current, previous);
+ 
+@@ -263,6 +272,7 @@
+ 
+ void KFileItemListView::onScrollOffsetChanged(qreal current, qreal previous)
+ {
++    makaiStopAllSequences(); // Makai: rolar limpa candidatos (widgets reciclados)
+     KStandardItemListView::onScrollOffsetChanged(current, previous);
+     triggerVisibleIndexRangeUpdate();
+ }
+@@ -306,6 +316,7 @@
+     if (!timerActive) {
+         m_modelRolesUpdater->setPaused(false);
+     }
++    makaiScheduleStart(); // Makai: povoado + focado/ativo -> anima todos (boot e navegacao)
+ }
+ 
+ void KFileItemListView::resizeEvent(QGraphicsSceneResizeEvent *event)
+@@ -318,12 +329,14 @@
+ {
+     Q_UNUSED(event)
+     updateSelectedWidgets();
++    makaiScheduleStart(); // Makai: pasta focada anima todos os visiveis
+ }
+ 
+ void KFileItemListView::focusOutEvent(QFocusEvent *event)
+ {
+     Q_UNUSED(event)
+     updateSelectedWidgets();
++    makaiStopAllSequences(); // Makai
+ }
+ 
+ void KFileItemListView::updateSelectedWidgets()
+@@ -341,6 +354,7 @@
+ 
+ void KFileItemListView::slotItemsRemoved(const KItemRangeList &itemRanges)
+ {
++    makaiStopAllSequences(); // Makai: nao segurar ponteiro de widget removido
+     KStandardItemListView::slotItemsRemoved(itemRanges);
+ }
+ 
+@@ -472,3 +486,204 @@
+ }
+ 
+ #include "moc_kfileitemlistview.cpp"
++
++// Makai: "animar todos os visiveis" — pasta focada toca GIF/WebP visiveis.
++// O updater de previews so suporta 1 item/job por vez, entao o preload e
++// sequencial (1 widget por vez ate wap frames no model); depois todos tocam
++// juntos a partir dos pixmaps ja carregados, sem novo job por frame.
++// Limites: so IconsLayout, max 12 candidatos, timeout 2.5s/item e 8s total,
++// orcamento de 360 frames somados (item caro demais fica estatico).
++void KFileItemListView::makaiStartAllSequences()
++{
++    if (m_makaiAllPlaying || m_makaiPreloadCurrent) {
++        return;
++    }
++    if (!makaiIsActiveFocused()) {
++        qCDebug(DolphinDebug) << "MAKAI-ALL skip sem foco visivel=" << isVisible() << "hasFocus=" << hasFocus();
++        return;
++    }
++    if (itemLayout() != KStandardItemListView::ItemLayout::IconsLayout || !previewsShown()) {
++        return;
++    }
++    const KConfigGroup cfg(KSharedConfig::openConfig(), QStringLiteral("PreviewSettings"));
++    if (!cfg.readEntry("HoverSequenceAllOnFocus", true)) {
++        return;
++    }
++    m_makaiCandidates.clear();
++    for (KItemListWidget *widget : visibleItemListWidgets()) {
++        auto *fileWidget = qobject_cast<KFileItemListWidget *>(widget);
++        if (!fileWidget || fileWidget->isHovered()) {
++            continue;
++        }
++        const QUrl url = fileWidget->data().value("url").toUrl();
++        if (!url.isLocalFile()) {
++            continue;
++        }
++        const QString path = url.path().toLower();
++        if (!path.endsWith(QLatin1String(".gif")) && !path.endsWith(QLatin1String(".webp"))) {
++            continue;
++        }
++        m_makaiCandidates.append(fileWidget);
++        if (m_makaiCandidates.size() >= 12) {
++            break;
++        }
++    }
++    if (m_makaiCandidates.isEmpty()) {
++        qCDebug(DolphinDebug) << "MAKAI-ALL start candidates=0 visible=" << visibleItemListWidgets().size();
++        return;
++    }
++    if (!m_makaiPreloadTimer) {
++        m_makaiPreloadTimer = new QTimer(this);
++        m_makaiPreloadTimer->setInterval(100);
++        connect(m_makaiPreloadTimer, &QTimer::timeout, this, [this] {
++            makaiPreloadTick();
++        });
++    }
++    m_makaiPreloadIndex = 0;
++    m_makaiPreloadElapsedMs = 0;
++    m_makaiPreloadTotalMs = 0;
++    m_makaiTotalFrames = 0;
++    qCDebug(DolphinDebug) << "MAKAI-ALL start candidates=" << m_makaiCandidates.size();
++    makaiAdvancePreload();
++}
++
++void KFileItemListView::makaiAdvancePreload()
++{
++    if (m_makaiPreloadIndex >= m_makaiCandidates.size()) {
++        m_makaiPreloadCurrent = nullptr;
++        makaiFinishPreload();
++        return;
++    }
++    m_makaiPreloadCurrent = m_makaiCandidates.at(m_makaiPreloadIndex);
++    ++m_makaiPreloadIndex;
++    m_makaiPreloadElapsedMs = 0;
++    if (!m_makaiPreloadCurrent) {
++        makaiAdvancePreload();
++        return;
++    }
++    m_makaiPreloadCurrent->setSequencePlaying(true);
++    m_makaiPreloadTimer->start();
++}
++
++void KFileItemListView::makaiPreloadTick()
++{
++    if (!m_makaiPreloadCurrent) {
++        m_makaiPreloadTimer->stop();
++        return;
++    }
++    m_makaiPreloadElapsedMs += 100;
++    m_makaiPreloadTotalMs += 100;
++    const auto data = m_makaiPreloadCurrent->data();
++    const float wapF = data.value("hoverSequenceWraparoundPoint").toFloat();
++    const int loaded = data.value("hoverSequencePixmaps").value<QVector<QPixmap>>().size() - 1; // [0] e placeholder
++    const int wap = wapF >= 1.0f ? static_cast<int>(wapF) : 0;
++    const bool done = wap > 0 && loaded >= wap - 1; // pixmaps[0] e placeholder; max carregado = wap-1
++    const bool overBudget = wap > 0 && (m_makaiTotalFrames + loaded > 360);
++    if (done || overBudget || m_makaiPreloadElapsedMs > 2500 || m_makaiPreloadTotalMs > 8000) {
++        qCDebug(DolphinDebug) << "MAKAI-ALL preload url=" << m_makaiPreloadCurrent->data().value("url").toUrl() << "loaded=" << loaded
++                              << "wap=" << wap << "overBudget=" << overBudget;
++        if (overBudget) {
++            m_makaiCandidates.removeAll(m_makaiPreloadCurrent);
++            --m_makaiPreloadIndex; // removeAll desloca os proximos
++        } else {
++            m_makaiTotalFrames += qMax(0, loaded);
++        }
++        m_makaiPreloadCurrent->setSequencePlaying(false);
++        m_makaiPreloadCurrent = nullptr;
++        makaiAdvancePreload();
++    }
++}
++
++void KFileItemListView::makaiFinishPreload()
++{
++    m_makaiPreloadTimer->stop();
++    int playing = 0;
++    for (auto &candidate : m_makaiCandidates) {
++        if (!candidate) {
++            continue;
++        }
++        const int loaded = candidate->data().value("hoverSequencePixmaps").value<QVector<QPixmap>>().size() - 1;
++        if (loaded > 0) {
++            candidate->setSequencePlaying(true);
++            ++playing;
++        }
++    }
++    m_makaiAllPlaying = playing > 0;
++    qCDebug(DolphinDebug) << "MAKAI-ALL playing=" << playing << "de" << m_makaiCandidates.size() << "frames=" << m_makaiTotalFrames;
++    if (!m_makaiAllPlaying) {
++        m_makaiCandidates.clear();
++    }
++}
++
++void KFileItemListView::makaiStopAllSequences()
++{
++    const bool wasActive = m_makaiAllPlaying || m_makaiPreloadCurrent || !m_makaiCandidates.isEmpty();
++    if (m_makaiTriggerTimer) {
++        m_makaiTriggerTimer->stop(); // Makai: stop cancela restart agendado (scroll/focusOut)
++    }
++    if (m_makaiPreloadTimer) {
++        m_makaiPreloadTimer->stop();
++    }
++    if (m_makaiPreloadCurrent) {
++        m_makaiPreloadCurrent->setSequencePlaying(false);
++        m_makaiPreloadCurrent = nullptr;
++    }
++    for (auto &candidate : m_makaiCandidates) {
++        if (candidate) {
++            candidate->setSequencePlaying(false);
++        }
++    }
++    m_makaiCandidates.clear();
++    m_makaiPreloadIndex = 0;
++    m_makaiAllPlaying = false;
++    if (wasActive) {
++        qCDebug(DolphinDebug) << "MAKAI-ALL stopped";
++    }
++}
++
++bool KFileItemListView::makaiIsActiveFocused() const
++{
++    // KFileItemListView e um QGraphicsWidget dentro de um QGraphicsView:
++    // window()/isActiveWindow() graficos nao refletem a janela real.
++    // Visibilidade/atividade vem do QWidget hospedeiro (exclui abas ocultas
++    // do stack, cujo item grafico continua "visivel" na propria cena).
++    bool hostVisible = false;
++    bool hostActive = false;
++    if (scene()) {
++        for (QGraphicsView *host : scene()->views()) {
++            hostVisible = hostVisible || host->isVisible();
++            hostActive = hostActive || host->isActiveWindow();
++        }
++    }
++    if (!scene() || scene()->views().isEmpty()) {
++        hostVisible = isVisible();
++        hostActive = hasFocus();
++    }
++    // hasFocus cobre clique na view; janela ativa cobre navegacao pela sidebar.
++    return hostVisible && (hasFocus() || hostActive);
++}
++
++void KFileItemListView::makaiScheduleStart()
++{
++    if (!makaiIsActiveFocused()) {
++        qCDebug(DolphinDebug) << "MAKAI-ALL skip-agenda hasFocus=" << hasFocus() << "visible=" << isVisible()
++                              << "sceneViews=" << (scene() ? scene()->views().size() : -1);
++        return;
++    }
++    if (!m_makaiTriggerTimer) {
++        m_makaiTriggerTimer = new QTimer(this);
++        m_makaiTriggerTimer->setSingleShot(true);
++        m_makaiTriggerTimer->setInterval(250);
++        connect(m_makaiTriggerTimer, &QTimer::timeout, this, [this] {
++            makaiStopAllSequences();
++            makaiStartAllSequences();
++        });
++    }
++    m_makaiTriggerTimer->start(); // reinicia: coalesce rajadas de populate
++}
++
++void KFileItemListView::mousePressEvent(QGraphicsSceneMouseEvent *event)
++{
++    KStandardItemListView::mousePressEvent(event);
++    makaiScheduleStart(); // Makai: clique (pasta focada/clicada) anima todos
++}
+--- a/src/kitemviews/kfileitemlistview.h
++++ b/src/kitemviews/kfileitemlistview.h
+@@ -12,6 +12,10 @@
+ 
+ #include <KFileItem>
+ 
++#include <QList>
++#include <QPointer>
++
++class KFileItemListWidget;
+ class KFileItemModelRolesUpdater;
+ class QTimer;
+ 
+@@ -89,6 +93,7 @@
+     void resizeEvent(QGraphicsSceneResizeEvent *event) override;
+     void focusInEvent(QFocusEvent *event) override;
+     void focusOutEvent(QFocusEvent *event) override;
++    void mousePressEvent(QGraphicsSceneMouseEvent *event) override; // Makai
+ 
+ protected Q_SLOTS:
+     void slotItemsRemoved(const KItemRangeList &itemRanges) override;
+@@ -121,7 +126,25 @@
+ private:
+     void updateSelectedWidgets();
+ 
++    // Makai: animar todos os visiveis com a pasta focada (preload sequencial + play simultaneo)
++    void makaiStartAllSequences();
++    void makaiStopAllSequences();
++    void makaiPreloadTick();
++    void makaiAdvancePreload();
++    void makaiFinishPreload();
++    void makaiScheduleStart();
++    bool makaiIsActiveFocused() const;
++
+     KFileItemModelRolesUpdater *m_modelRolesUpdater;
++    QTimer *m_makaiPreloadTimer = nullptr;
++    QTimer *m_makaiTriggerTimer = nullptr; // Makai: coalesce triggers pos-populate
++    QList<QPointer<KFileItemListWidget>> m_makaiCandidates;
++    QPointer<KFileItemListWidget> m_makaiPreloadCurrent;
++    int m_makaiPreloadIndex = 0;
++    int m_makaiPreloadElapsedMs = 0;
++    int m_makaiPreloadTotalMs = 0;
++    int m_makaiTotalFrames = 0;
++    bool m_makaiAllPlaying = false;
+     QTimer *m_updateVisibleIndexRangeTimer;
+     QTimer *m_updateIconSizeTimer;
+ 
 --- a/src/kitemviews/kfileitemlistwidget.cpp
 +++ b/src/kitemviews/kfileitemlistwidget.cpp
 @@ -5,6 +5,8 @@
@@ -11,7 +333,7 @@ index ccb1819..d42b909 100644
  #include "kfileitemlistview.h"
  #include "kfileitemmodel.h"
  #include "kitemlistview.h"
-@@ -215,17 +217,67 @@ void KFileItemListWidget::hoverSequenceIndexChanged(int sequenceIndex)
+@@ -215,17 +217,67 @@
  {
      KFileItemListView *view = listView();
  
@@ -80,11 +402,9 @@ index ccb1819..d42b909 100644
  }
  
  void KFileItemListWidget::hoverSequenceEnded()
-diff --git a/src/kitemviews/kfileitemlistwidget.h b/src/kitemviews/kfileitemlistwidget.h
-index e2db431..e912bb6 100644
 --- a/src/kitemviews/kfileitemlistwidget.h
 +++ b/src/kitemviews/kfileitemlistwidget.h
-@@ -59,6 +59,7 @@ protected:
+@@ -59,6 +59,7 @@
      virtual void hoverSequenceStarted() override;
      virtual void hoverSequenceIndexChanged(int sequenceIndex) override;
      virtual void hoverSequenceEnded() override;
@@ -92,8 +412,6 @@ index e2db431..e912bb6 100644
  
      bool isRoleRightAligned(const QByteArray &role) const override;
      bool isHidden() const override;
-diff --git a/src/kitemviews/kfileitemmodelrolesupdater.cpp b/src/kitemviews/kfileitemmodelrolesupdater.cpp
-index 6f86e1b..6cc9a8b 100644
 --- a/src/kitemviews/kfileitemmodelrolesupdater.cpp
 +++ b/src/kitemviews/kfileitemmodelrolesupdater.cpp
 @@ -32,6 +32,9 @@
@@ -106,7 +424,7 @@ index 6f86e1b..6cc9a8b 100644
  #include <QFileInfo>
  #include <QPainter>
  #include <QPluginLoader>
-@@ -357,6 +360,84 @@ void KFileItemModelRolesUpdater::setHoverSequenceState(const QUrl &itemUrl, int
+@@ -357,6 +360,84 @@
  
      m_hoverSequenceNumSuccessiveFailures = 0;
  
@@ -191,7 +509,7 @@ index 6f86e1b..6cc9a8b 100644
      loadNextHoverSequencePreview();
  }
  
-@@ -574,6 +655,8 @@ void KFileItemModelRolesUpdater::slotGotPreview(const KFileItem &item, const QPi
+@@ -574,6 +655,8 @@
      QHash<QByteArray, QVariant> data = rolesData(item, index);
      data.insert("iconPixmap", transformPreviewPixmap(pixmap));
      data.insert("supportsSequencing", m_previewJob->handlesSequences());
@@ -200,7 +518,7 @@ index 6f86e1b..6cc9a8b 100644
  
      setModelData(index, data);
      Q_EMIT previewJobFinished(); // For unit testing
-@@ -662,6 +745,8 @@ void KFileItemModelRolesUpdater::slotHoverSequenceGotPreview(const KFileItem &it
+@@ -662,6 +745,8 @@
          }
      }
  
@@ -209,7 +527,7 @@ index 6f86e1b..6cc9a8b 100644
      m_hoverSequenceNumSuccessiveFailures = 0;
  }
  
-@@ -1053,7 +1138,9 @@ void KFileItemModelRolesUpdater::loadNextHoverSequencePreview()
+@@ -1053,7 +1138,9 @@
      }
  
      // We generate the next few sequence indices in advance (buffering)
@@ -220,11 +538,9 @@ index 6f86e1b..6cc9a8b 100644
  
      QHash<QByteArray, QVariant> data = m_model->data(index);
  
-diff --git a/src/kitemviews/kitemlistwidget.cpp b/src/kitemviews/kitemlistwidget.cpp
-index e792844..af07c1f 100644
 --- a/src/kitemviews/kitemlistwidget.cpp
 +++ b/src/kitemviews/kitemlistwidget.cpp
-@@ -278,10 +278,7 @@ void KItemListWidget::setHovered(bool hovered)
+@@ -278,11 +278,9 @@
  
          hoverSequenceStarted();
  
@@ -234,9 +550,40 @@ index e792844..af07c1f 100644
 -        m_hoverSequenceTimer.start(interval);
 +        m_hoverSequenceTimer.start(hoverSequenceIntervalMs());
      } else {
++        m_sequencePlaying = false; // Makai: fim do hover tambem para o play-sem-hover
          setHoverOpacity(0.0);
  
-@@ -564,6 +561,11 @@ qreal KItemListWidget::hoverOpacity() const
+         if (m_selectionToggle) {
+@@ -303,6 +301,28 @@
+     return m_hovered;
+ }
+ 
++void KItemListWidget::setSequencePlaying(bool playing)
++{
++    if (playing == m_sequencePlaying) {
++        return;
++    }
++    m_sequencePlaying = playing;
++    m_hoverSequenceIndex = 0;
++    if (playing) {
++        hoverSequenceStarted();
++        m_hoverSequenceTimer.start(hoverSequenceIntervalMs());
++    } else {
++        hoverSequenceEnded();
++        m_hoverSequenceTimer.stop();
++    }
++    update();
++}
++
++bool KItemListWidget::isSequencePlaying() const
++{
++    return m_sequencePlaying;
++}
++
+ void KItemListWidget::setExpansionAreaHovered(bool hovered)
+ {
+     if (hovered == m_expansionAreaHovered) {
+@@ -564,6 +584,11 @@
      return m_hoverOpacity;
  }
  
@@ -248,11 +595,11 @@ index e792844..af07c1f 100644
  int KItemListWidget::hoverSequenceIndex() const
  {
      return m_hoverSequenceIndex;
-@@ -573,6 +575,15 @@ void KItemListWidget::slotHoverSequenceTimerTimeout()
+@@ -573,6 +598,15 @@
  {
      m_hoverSequenceIndex++;
      hoverSequenceIndexChanged(m_hoverSequenceIndex);
-+    if (m_hovered) {
++    if (m_hovered || m_sequencePlaying) { // Makai: play-sem-hover tambem reagenda
 +        m_hoverSequenceTimer.start(hoverSequenceIntervalMs());
 +    }
 +}
@@ -264,11 +611,21 @@ index e792844..af07c1f 100644
  }
  
  void KItemListWidget::initializeSelectionToggle()
-diff --git a/src/kitemviews/kitemlistwidget.h b/src/kitemviews/kitemlistwidget.h
-index 100c134..da459f8 100644
 --- a/src/kitemviews/kitemlistwidget.h
 +++ b/src/kitemviews/kitemlistwidget.h
-@@ -239,6 +239,11 @@ protected:
+@@ -98,6 +98,11 @@
+     void setHovered(bool hovered);
+     bool isHovered() const;
+ 
++    // Makai: toca a sequencia sem hover de mouse (sem opacity/selection-toggle).
++    // Usado pelo "animar todos visiveis" da KFileItemListView.
++    void setSequencePlaying(bool playing);
++    bool isSequencePlaying() const;
++
+     /** Sets a purely visual pressed highlight effect. */
+     void setPressed(bool enabled);
+     bool isPressed() const;
+@@ -239,6 +244,11 @@
       */
      virtual void hoverSequenceEnded();
  
@@ -280,7 +637,7 @@ index 100c134..da459f8 100644
      /**
       * @return The current opacity of the hover-animation. When implementing a custom painting-code for a hover-state
       *         this opacity value should be respected.
-@@ -247,6 +252,10 @@ protected:
+@@ -247,6 +257,10 @@
  
      int hoverSequenceIndex() const;
  
@@ -291,3 +648,11 @@ index 100c134..da459f8 100644
      const KItemListWidgetInformant *informant() const;
  
  private Q_SLOTS:
+@@ -263,6 +277,7 @@
+     bool m_selected;
+     bool m_current;
+     bool m_hovered;
++    bool m_sequencePlaying = false; // Makai: play sem hover (animar todos)
+     bool m_expansionAreaHovered;
+     bool m_alternateBackground;
+     bool m_enabledSelectionToggle;

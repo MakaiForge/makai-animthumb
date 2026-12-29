@@ -177,16 +177,26 @@ em silêncio (comportamento atual do KF6, não deste plugin).
   `git apply --check` foi verificado nessa árvore. Outras versões: drift
   provável — reconfira os hunks antes de aplicar.
 - Aplica em: `src/kitemviews/kfileitemlistwidget.{cpp,h}`,
-  `kfileitemmodelrolesupdater.cpp`, `kitemlistwidget.{cpp,h}`.
+  `kfileitemmodelrolesupdater.cpp`, `kitemlistwidget.{cpp,h}`,
+  `kfileitemlistview.{cpp,h}`.
 - O que faz: destrava o gate de sequência no cache-hit; parse de delays
   por headers GIF/WebP (sem decodificar na GUI; teto 64MiB); timer por
   delay real com piso/teto; buffer +20; hold sem perder índice.
+- **Animar todos os visíveis:** com a pasta focada/clicada (ou logo após
+  navegar para ela com a janela ativa), todos os GIF/WebP visíveis tocam
+  juntos — preload sequencial (o updater suporta 1 job por vez) e play
+  simultâneo dos pixmaps já carregados. Só na vista Ícones, máx. 12 itens,
+  orçamento de 360 frames somados; para ao rolar, perder o foco ou trocar
+  de pasta/modelo. Provado ao vivo: `MAKAI-ALL playing=5 de 5` em pasta
+  com 4 GIF + 1 WebP (build 26.08.3, logs sob `org.kde.dolphin=true`).
 
 ## Configuração (só vale com o patch)
 
 `~/.config/kdeglobals` `[PreviewSettings]`:
 - `HoverSequenceInterval` (teto, default Dolphin 700)
 - `HoverSequenceMinInterval` (piso, default Makai 33 → até ~30fps)
+- `HoverSequenceAllOnFocus` (default `true`; `false` desliga o "animar
+  todos os visíveis" ao focar/clicar, mantendo o hover individual)
 
 ## Testes neste repositório
 
