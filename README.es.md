@@ -1,16 +1,45 @@
+# Makai AnimThumb — GIFs/WebP animados al pasar el cursor del Dolphin (miniatura)
+
 <p align="center">
-  <a href="README.md">🇧🇷 Português</a> ·
-  <a href="README.es.md">🇪🇸 Español</a> ·
-  <a href="README.en.md">🇺🇸 English</a>
+  <img src="assets/demo.webp" alt="Dolphin mostrando cinco miniaturas GIF/WebP animadas cambiando de color juntas" width="880">
 </p>
 
-# Makai AnimThumb — GIFs/WebP animados al pasar el cursor del Dolphin (miniatura)
+<p align="center">
+  <b>Miniaturas GIF/WebP animadas en Dolphin</b> · C++ · Qt6/KF6 · Linux
+</p>
+
+<p align="center">
+  <a href="README.md">🇺🇸 English</a> ·
+  <a href="README.pt.md">🇧🇷 Português</a> ·
+  <a href="README.es.md">🇪🇸 Español</a>
+</p>
+
+<p align="center">
+  <a href="#instalar-en-un-comando"><img alt="Instalar: clonar y ejecutar" src="https://img.shields.io/badge/instalar-clonar%20y%20ejecutar-2ea44f?style=for-the-badge&logo=gnubash&logoColor=white"></a>
+  <img alt="KDE Plasma | Qt6/KF6" src="https://img.shields.io/badge/KDE%20Plasma%20%7C%20Qt6%2FKF6-1793d1?style=for-the-badge&logo=linux&logoColor=white">
+  <img alt="Dolphin 26.08.3" src="https://img.shields.io/badge/Dolphin-26.08.3-1f6feb?style=for-the-badge&logo=kde&logoColor=white">
+  <img alt="Uso libre" src="https://img.shields.io/badge/uso%20libre-8a2be2?style=for-the-badge">
+</p>
 
 Thumbcreator de KF6 (`KIO::ThumbnailCreator`) que entrega frames por
 `sequenceIndex` (con estado incremental en el worker). Al pasar el cursor
 sobre un GIF/WebP animado en la vista de miniaturas del Dolphin, la
 miniatura se mueve —
 sin abrir el archivo, sin F11.
+
+## Instalar en un comando
+
+Clona el repositorio y ejecuta el instalador:
+
+```bash
+git clone https://github.com/MakaiForge/makai-animthumb.git
+cd makai-animthumb
+./install.sh
+```
+
+Detecta tu distro, compila el plugin + Dolphin customizado y configura el
+env persistente de Plasma + systemd user. Después haz logout y login y ejecuta
+`/usr/local/bin/dolphin-makai`. Detalles, paso a paso manual y límites abajo.
 
 ## Qué es / no es
 
@@ -28,6 +57,8 @@ sin abrir el archivo, sin F11.
 | `/usr/local/bin/dolphin.real` | Dolphin v26.08.3 customizado (binario renombrado de `/usr/local/bin/dolphin`) |
 | `/usr/local/bin/dolphin-makai` | wrapper: exporta `QT_PLUGIN_PATH` y `LD_LIBRARY_PATH` y ejecuta `dolphin.real` |
 | `~/.config/plasma-workspace/env/makai-animthumb.env` | env persistente de Plasma (cargado en logout/login) |
+| `~/.config/environment.d/90-makai-animthumb.conf` | env de systemd --user (cargado en el login; vale para el Dolphin del menú y el kioworker) |
+| `~/.config/systemd/user/makai-animthumb-env.service` | service --user habilitado: reaplica QT_PLUGIN_PATH/LD_LIBRARY_PATH en el login (archivo versionado en systemd/ en el repo) |
 | `binarios/animthumb.so` | copia del plugin compilado |
 | `binarios/libdolphinprivate.so.26.08.3` | lib del Dolphin customizado (dependencia) |
 | `binarios/dolphin.real` | binario del Dolphin customizado |
@@ -69,8 +100,10 @@ El script detecta el gestor de paquetes (`dnf`/`apt`/`pacman`/`zypper`),
 instala las dependencias de build, compila el plugin `animthumb` (KF6 thumbcreator),
 descarga la fuente de Dolphin v26.08.3, aplica el patch de hover animado,
 compila e instala el Dolphin customizado en `/usr/local`, crea el wrapper
-`/usr/local/bin/dolphin-makai` y escribe el env persistente de Plasma
-(`~/.config/plasma-workspace/env/makai-animthumb.env`) con el `QT_PLUGIN_PATH`.
+`/usr/local/bin/dolphin-makai` y escribe el env persistente de Plasma + systemd user
+(`~/.config/plasma-workspace/env/makai-animthumb.env`,
+`~/.config/environment.d/90-makai-animthumb.conf` y el service
+`makai-animthumb-env.service`) con `QT_PLUGIN_PATH`/`LD_LIBRARY_PATH`.
 
 Después **haga logout y login (o reinicie)** para que Plasma cargue el env, y
 entonces ejecute: `/usr/local/bin/dolphin-makai`
@@ -109,22 +142,37 @@ cmake --build build-dolphin -j"$(nproc)"
 sudo cmake --install build-dolphin
 
 # renombrar el binario y crear el wrapper
-sudo bash -c 'mv /usr/local/bin/dolphin /usr/local/bin/dolphin.real 2>/dev/null || true'
-cat > /usr/local/bin/dolphin-makai <<'EOF'
+# ATENCIÓN: si dolphin-makai es un symlink a dolphin.real, 'cat >' sobrescribe el ELF
+# y el wrapper entra en loop sobre sí mismo. Elimine el enlace ANTES de escribir.
+sudo mv /usr/local/bin/dolphin /usr/local/bin/dolphin.real
+sudo rm -f /usr/local/bin/dolphin-makai
+sudo tee /usr/local/bin/dolphin-makai >/dev/null <<'EOF'
 #!/bin/bash
-export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins:/usr/local/lib64/plugins"
 export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
 exec /usr/local/bin/dolphin.real "$@"
 EOF
-chmod +x /usr/local/bin/dolphin-makai
+sudo chmod +x /usr/local/bin/dolphin-makai
 
-# env persistente de Plasma
-mkdir -p ~/.config/plasma-workspace/env
+# env persistente: Plasma + systemd user (environment.d) — el plugin sube en el login
+mkdir -p ~/.config/plasma-workspace/env ~/.config/environment.d
 cat > ~/.config/plasma-workspace/env/makai-animthumb.env <<'EOF'
 #!/bin/bash
-export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins"
+export QT_PLUGIN_PATH="$HOME/.local/lib64/qt6/plugins:/usr/local/lib64/plugins"
 export LD_LIBRARY_PATH="/usr/local/lib64:$HOME/.local/lib64"
 EOF
+cat > ~/.config/environment.d/90-makai-animthumb.conf <<EOF
+QT_PLUGIN_PATH=$HOME/.local/lib64/qt6/plugins:/usr/local/lib64/plugins
+LD_LIBRARY_PATH=/usr/local/lib64:$HOME/.local/lib64
+EOF
+systemctl --user import-environment QT_PLUGIN_PATH LD_LIBRARY_PATH
+dbus-update-activation-environment QT_PLUGIN_PATH LD_LIBRARY_PATH 2>/dev/null || true
+
+# service systemd --user (versionado en este repo en systemd/)
+mkdir -p ~/.config/systemd/user
+cp -f systemd/makai-animthumb-env.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now makai-animthumb-env.service
 
 # 3) log out e login (Plasma carga el env), luego:
 #    /usr/local/bin/dolphin-makai
@@ -161,17 +209,27 @@ en silencio (comportamiento actual de Qt, no de este plugin).
   `git apply --check` fue verificado en ese árbol. Otras versiones: drift
   probable — revisa los hunks antes de aplicar.
 - Aplica en: `src/kitemviews/kfileitemlistwidget.{cpp,h}`,
-  `src/kitemviews/kitemlistwidget.{cpp,h}`,
-  `src/kitemviews/kitemmodelrolesupdater.cpp`.
+  `kfileitemmodelrolesupdater.cpp`, `kitemlistwidget.{cpp,h}`,
+  `kfileitemlistview.{cpp,h}`.
 - Hace: destraba el gate de secuencia en cache-hit; parse de delays
   por headers GIF/WebP (sin decodificar en la GUI; tope 64MiB); timer por
   delay real con piso/techo; buffer +20; hold sin perder índice.
+- **Animar todos los visibles:** con la carpeta enfocada/clicada (o justo
+  después de navegar a ella con la ventana activa), todos los GIF/WebP
+  visibles tocan juntos — precarga secuencial (el updater soporta 1 job a
+  la vez) y reproducción simultánea desde los pixmaps ya cargados. Solo en
+  la vista Iconos, máx. 12 ítems, presupuesto de 360 frames sumados; para
+  al hacer scroll, perder el foco o cambiar de carpeta/modelo. Probado en
+  vivo: `MAKAI-ALL playing=5 de 5` en una carpeta con 4 GIF + 1 WebP
+  (build 26.08.3, logs con `org.kde.dolphin=true`).
 
 ## Configuración (solo vale con el patch)
 
 `~/.config/kdeglobals` `[PreviewSettings]`:
 - `HoverSequenceInterval` (techo, default Dolphin 700)
 - `HoverSequenceMinInterval` (piso, default Makai 33 → hasta ~30fps)
+- `HoverSequenceAllOnFocus` (default `true`; `false` desactiva "animar
+  todos los visibles" al enfocar/clicar, manteniendo el hover individual)
 
 ## Pruebas en este repositorio
 
