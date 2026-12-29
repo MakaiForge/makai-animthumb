@@ -194,6 +194,8 @@ Without a path visible to `kioworker`, the static `imagethumbnail` silently wins
 `~/.config/kdeglobals` `[PreviewSettings]`:
 - `HoverSequenceInterval` (ceiling, Dolphin default 700)
 - `HoverSequenceMinInterval` (floor, Makai default 33 → up to ~30fps)
+- `HoverSequenceAllOnFocus` (default `true`; `false` disables "animate all
+  visible" on focus/click, keeping individual hover)
 
 ## Tests in this repository
 
